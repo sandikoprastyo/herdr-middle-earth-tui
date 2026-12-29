@@ -1,8 +1,18 @@
 // Who the sidebar's characters and realms are: the single source for names, icons and wiki text.
 // Append only: icon code points and saved spaces follow the order. `reserved` heroes advise, so agents never take their names.
-"use strict";
 
-const HEROES = [
+export interface Entry {
+  key: string;
+  name: string;
+  icon: string;
+  title: string;
+  facts: [label: string, value: string][];
+  story: string[];
+  rare?: string;
+  reserved?: boolean;
+}
+
+const HEROES: Entry[] = [
   {
     key: "gandalf", name: "Gandalf", rare: "Gandalf the White", icon: "🧙", title: "Penyihir, penasihat Persaudaraan Cincin",
     facts: [["Kaum", "Maia (salah satu Istari, para penyihir)"], ["Julukan", "Mithrandir, Si Peziarah Kelabu"], ["Senjata", "Tongkat dan pedang Glamdring"]],
@@ -133,7 +143,7 @@ const HEROES = [
 ];
 
 // Order matters: saved spaces remember their realm by position.
-const REALMS = [
+const REALMS: Entry[] = [
   {
     key: "shire", name: "Shire", icon: "🌿", title: "Negeri para Hobbit",
     facts: [["Wilayah", "Eriador, barat laut Middle-earth"], ["Penghuni", "Hobbit"]],
@@ -218,6 +228,6 @@ const REALMS = [
 ];
 
 // The entry a sidebar label such as "🥔 Samwise the Gardener" refers to.
-const heroNamed = (label) => HEROES.find((h) => [h.rare, h.name].some((n) => n && String(label ?? "").endsWith(n)));
+const heroNamed = (label: unknown) => HEROES.find((h) => [h.rare, h.name].some((n) => n && String(label ?? "").endsWith(n)));
 
-module.exports = { HEROES, REALMS, heroNamed };
+export { HEROES, REALMS, heroNamed };

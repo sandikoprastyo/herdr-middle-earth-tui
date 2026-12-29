@@ -1,11 +1,10 @@
 // Per-machine settings and data. Code is replaceable; everything in DATA survives updates.
-"use strict";
-const { execFile, spawn } = require("node:child_process");
-const fs = require("node:fs");
-const os = require("node:os");
-const path = require("node:path");
+import { execFile, spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
-const DATA = path.join(process.env.APPDATA, "herdr", "middle-earth");
+const DATA = path.join(process.env.APPDATA!, "herdr", "middle-earth");
 const FILE = path.join(DATA, "config.json");
 const ENV_FILE = path.join(DATA, ".env");
 // Tokens: our own file first, then where omp keeps them, then the environment.
@@ -26,16 +25,17 @@ const DEFAULTS = {
   pixelIcons: false, // the installer turns this on once the icon font is in place
 };
 
-const readJson = (file, fallback) => {
+const readJson = <T = any>(file: string, fallback: T): T => {
   try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return fallback; }
 };
-const load = () => ({ ...DEFAULTS, ...readJson(FILE, {}) });
-function save(patch) {
+export type Config = typeof DEFAULTS;
+const load = (): Config => ({ ...DEFAULTS, ...readJson(FILE, {}) });
+function save(patch: Partial<Config>) {
   fs.mkdirSync(DATA, { recursive: true });
   fs.writeFileSync(FILE, `${JSON.stringify({ ...load(), ...patch }, null, 2)}\n`);
 }
 
-function secret(name) {
+function secret(name: string) {
   const line = new RegExp(`^\\s*(?:export\\s+)?${name}\\s*=\\s*["']?([^\\s"']+)`, "m");
   for (const file of ENV_FILES) {
     try {
@@ -56,23 +56,23 @@ function openEnv() {
 const editor = () => load().editor || (fs.existsSync(ZED) ? ZED : "notepad.exe");
 
 // A missing program must not take the menu down with it.
-function launch(command, args) {
+function launch(command: string, args: string[]) {
   const child = spawn(command, args, { detached: true, stdio: "ignore" });
   child.on("error", (error) => console.error(error.message));
   child.unref();
 }
 
-const browse = (url) => { if (/^https?:\/\//.test(url)) launch("rundll32", ["url.dll,FileProtocolHandler", url]); };
+const browse = (url: string) => { if (/^https?:\/\//.test(url)) launch("rundll32", ["url.dll,FileProtocolHandler", url]); };
 
-function copy(text) {
+function copy(text: string) {
   // clip.exe reads UTF-16LE with a BOM; anything else mangles non-ASCII.
   const child = execFile("clip", { windowsHide: true }, () => {});
-  child.stdin.end(Buffer.from(`\ufeff${text}`, "utf16le"));
+  child.stdin!.end(Buffer.from(`\ufeff${text}`, "utf16le"));
 }
 
 // The Windows file or folder dialog; resolves to "" when cancelled.
-function pick({ title, filter, folder = false }) {
-  const quote = (s) => `'${s.replaceAll("'", "''")}'`;
+function pick({ title, filter = "", folder = false }: { title: string; filter?: string; folder?: boolean }): Promise<string> {
+  const quote = (s: string) => `'${s.replaceAll("'", "''")}'`;
   const dialog = folder
     ? `$d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = ${quote(title)}; $path = 'SelectedPath'`
     : `$d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = ${quote(title)}; $d.Filter = ${quote(filter)}; $path = 'FileName'`;
@@ -83,4 +83,4 @@ function pick({ title, filter, folder = false }) {
   });
 }
 
-module.exports = { DATA, ENV_FILE, load, save, readJson, secret, openEnv, editor, launch, browse, copy, pick };
+export { DATA, ENV_FILE, load, save, readJson, secret, openEnv, editor, launch, browse, copy, pick };

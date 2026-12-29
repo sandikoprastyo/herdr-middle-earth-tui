@@ -55,7 +55,7 @@ pane_gaps = true
 pane_borders = "auto"
 pane_scrollbars = false
 tab_bar_right = [
-  { type = "command", command = 'node %APPDATA%\herdr\middle-earth\app\status.js', interval_seconds = 5, timeout_seconds = 20 },
+  { type = "command", command = 'node %APPDATA%\herdr\middle-earth\app\status.ts', interval_seconds = 5, timeout_seconds = 20 },
 ]
 
 [ui.sidebar.agents]
@@ -63,7 +63,8 @@ row_gap = 1
 rows = [
   ["state_icon", { token = "agent", bold = true }],
   [{ token = "$status", fg = "#e0a640" }, { token = "workspace", dim = true }],
-  [{ token = "$ctx", fg = "#8fa05a" }, { token = "$model", fg = "#a08e76" }],
+  [{ token = "$app", fg = "#f0663a", bold = true }, { token = "$model", fg = "#a08e76" }],
+  [{ token = "$ctx", fg = "#8fa05a" }],
 ]
 
 [ui.sidebar.spaces]

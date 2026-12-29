@@ -1,17 +1,17 @@
 // A wiki page as terminal lines: pixel art drawn with half blocks, facts, then the story.
-"use strict";
-const { HEROES, REALMS } = require("./lore");
-const { sprite } = require("./sprite");
-const { icon } = require("./icons");
+import type { Pixels } from "./sprite.ts";
+import { HEROES, REALMS } from "./lore.ts";
+import { sprite } from "./sprite.ts";
+import { icon } from "./icons.ts";
 
 const ESC = "\x1b[";
-const paint = (code, text) => `${ESC}${code}m${text}${ESC}0m`;
+const paint = (code: string, text: string) => `${ESC}${code}m${text}${ESC}0m`;
 const ACCENT = "1;38;2;224;102;46";
 const DIM = "38;2;160;142;118";
 
 // Two pixel rows per text row: the upper one is the glyph's colour, the lower its background.
-function blocks(pixels) {
-  const lines = [];
+function blocks(pixels: Pixels) {
+  const lines: string[] = [];
   for (let y = 0; y < pixels.length; y += 2) {
     lines.push(pixels[y].map((top, x) => {
       const bottom = pixels[y + 1]?.[x] ?? null;
@@ -23,21 +23,21 @@ function blocks(pixels) {
   return lines;
 }
 
-function wrap(text, width) {
+function wrap(text: string, width: number) {
   const lines = [""];
   for (const word of text.split(" ")) {
-    const last = lines.at(-1);
+    const last = lines.at(-1)!;
     if (last && [...last].length + [...word].length + 1 > width) lines.push(word);
     else lines[lines.length - 1] = last ? `${last} ${word}` : word;
   }
   return lines;
 }
 
-function page(key, rare, width) {
+function page(key: string, rare: boolean, width: number): string[] {
   const hero = HEROES.find((h) => h.key === key);
   const entry = hero ?? REALMS.find((r) => r.key === key);
   if (!entry) return ["", `  Halaman wiki tidak ditemukan: ${key}`];
-  const name = hero && rare ? hero.rare : entry.name;
+  const name = (hero && rare && hero.rare) || entry.name;
   const art = blocks(sprite(hero ? (rare ? `${key}-rare` : key) : key));
   const artWidth = sprite(key).length;
   const beside = width >= artWidth + 40;
@@ -54,4 +54,4 @@ function page(key, rare, width) {
   return ["", ...top, "", `  ${paint(DIM, "─".repeat(Math.min(76, width - 4)))}`, ...body, ""];
 }
 
-module.exports = { page };
+export { page };

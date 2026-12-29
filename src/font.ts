@@ -1,10 +1,10 @@
 // Builds a colour TrueType font (COLR/CPAL) from the pixel sprites.
 // Each drawing is a 16x16 square spread over two monospace cells.
-"use strict";
-const fs = require("node:fs");
-const path = require("node:path");
-const { GLYPHS } = require("./icons");
-const { sprite } = require("./sprite");
+import type { Pixels } from "./sprite.ts";
+import fs from "node:fs";
+import path from "node:path";
+import { GLYPHS } from "./icons.ts";
+import { sprite } from "./sprite.ts";
 
 const FAMILY = "Middle-earth Icons";
 const GRID = 16;
@@ -18,8 +18,8 @@ const BOTTOM = (LINE_TOP + LINE_BOTTOM) / 2 - (GRID / 2) * PIXEL;
 const MARGIN = ADVANCE - (GRID / 2) * PIXEL; // outer side of each half
 
 // The top square of the drawing, around its head: the part that tells characters apart.
-function crop(pixels) {
-  const filled = pixels.flatMap((row, y) => row.map((c, x) => (c ? [x, y] : null)).filter(Boolean));
+function crop(pixels: Pixels): Pixels {
+  const filled = pixels.flatMap((row, y) => row.flatMap((c, x): [number, number][] => (c ? [[x, y]] : [])));
   const top = Math.min(...filled.map(([, y]) => y));
   const head = filled.filter(([, y]) => y < top + GRID);
   const xs = head.map(([x]) => x);
@@ -27,13 +27,15 @@ function crop(pixels) {
   return Array.from({ length: GRID }, (_, y) => Array.from({ length: GRID }, (_, x) => pixels[top + y]?.[left + x] ?? null));
 }
 
-const bytes = (size, write) => { const b = Buffer.alloc(size); write(b); return b; };
-const u16 = (...values) => bytes(values.length * 2, (b) => values.forEach((v, i) => b.writeUInt16BE(v & 0xffff, i * 2)));
-const u32 = (...values) => bytes(values.length * 4, (b) => values.forEach((v, i) => b.writeUInt32BE(v >>> 0, i * 4)));
-const pad = (b) => (b.length % 4 ? Buffer.concat([b, Buffer.alloc(4 - (b.length % 4))]) : b);
+type Rectangle = [x: number, y: number, width: number];
+
+const bytes = (size: number, write: (b: Buffer) => void) => { const b = Buffer.alloc(size); write(b); return b; };
+const u16 = (...values: number[]) => bytes(values.length * 2, (b) => values.forEach((v, i) => b.writeUInt16BE(v & 0xffff, i * 2)));
+const u32 = (...values: number[]) => bytes(values.length * 4, (b) => values.forEach((v, i) => b.writeUInt32BE(v >>> 0, i * 4)));
+const pad = (b: Buffer) => (b.length % 4 ? Buffer.concat([b, Buffer.alloc(4 - (b.length % 4))]) : b);
 
 // Rectangles [x, y, width] in grid pixels, one per horizontal run, as clockwise contours.
-function outline(rects, shift) {
+function outline(rects: Rectangle[], shift: number) {
   if (!rects.length) return Buffer.alloc(0);
   const points = rects.flatMap(([x, y, width]) => {
     const [x0, x1] = [shift + x * PIXEL, shift + (x + width) * PIXEL];
@@ -42,7 +44,7 @@ function outline(rects, shift) {
   });
   const xs = points.map((p) => p[0]);
   const ys = points.map((p) => p[1]);
-  const deltas = (axis) => u16(...points.map((p, i) => p[axis] - (i ? points[i - 1][axis] : 0)));
+  const deltas = (axis: number) => u16(...points.map((p, i) => p[axis] - (i ? points[i - 1][axis] : 0)));
   return pad(Buffer.concat([
     u16(rects.length, Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)),
     u16(...rects.map((_, i) => i * 4 + 3), 0),
@@ -51,8 +53,8 @@ function outline(rects, shift) {
   ]));
 }
 
-function runs(half, wanted) {
-  const rects = [];
+function runs(half: Pixels, wanted: (color: string | null) => unknown) {
+  const rects: Rectangle[] = [];
   half.forEach((row, y) => {
     for (let x = 0; x < row.length; x++) {
       if (!wanted(row[x])) continue;
@@ -66,11 +68,11 @@ function runs(half, wanted) {
 }
 
 function build() {
-  const colors = [];
-  const colorId = (c) => (colors.includes(c) ? colors.indexOf(c) : colors.push(c) - 1);
-  const glyphs = [Buffer.alloc(0)]; // .notdef
-  const mapped = []; // [code point, glyph id]
-  const halves = [];
+  const colors: string[] = [];
+  const colorId = (c: string) => (colors.includes(c) ? colors.indexOf(c) : colors.push(c) - 1);
+  const glyphs: Buffer[] = [Buffer.alloc(0)]; // .notdef
+  const mapped: [number, number][] = []; // [code point, glyph id]
+  const halves: { id: number; half: Pixels; shift: number }[] = [];
   for (const [name, point] of GLYPHS) {
     const square = crop(sprite(name));
     for (const side of [0, 1]) {
@@ -82,22 +84,22 @@ function build() {
     }
   }
   // Colour layers come after the mapped glyphs: one glyph per colour per half.
-  const bases = [];
-  const layers = [];
+  const bases: [number, number, number][] = [];
+  const layers: [number, number][] = [];
   for (const { id, half, shift } of halves) {
-    const used = [...new Set(half.flat().filter(Boolean))];
+    const used = [...new Set(half.flat().filter((c): c is string => Boolean(c)))];
     if (!used.length) continue;
     bases.push([id, layers.length, used.length]);
     for (const color of used) layers.push([glyphs.push(outline(runs(half, (c) => c === color), shift)) - 1, colorId(color)]);
   }
 
   const offsets = [0];
-  for (const g of glyphs) offsets.push(offsets.at(-1) + g.length);
+  for (const g of glyphs) offsets.push(offsets.at(-1)! + g.length);
   const points = glyphs.map((g) => (g.length ? g.readInt16BE(0) * 4 : 0));
   const [top, bottom] = [LINE_TOP, LINE_BOTTOM];
 
   // cmap format 4: one segment per run of consecutive code points and glyph ids, then the end marker.
-  const segments = [];
+  const segments: { start: number; end: number; delta: number }[] = [];
   for (const [code, id] of mapped) {
     const last = segments.at(-1);
     if (last && code === last.end + 1 && id - code === last.delta) last.end = code;
@@ -113,7 +115,7 @@ function build() {
   ]);
 
   const names = [[1, FAMILY], [2, "Regular"], [3, `${FAMILY} 1.0`], [4, FAMILY], [5, "Version 1.0"], [6, "MiddleEarthIcons"]]
-    .map(([id, text]) => [id, Buffer.from(text, "utf16le").swap16()]);
+    .map(([id, text]) => [id, Buffer.from(String(text), "utf16le").swap16()] as [number, Buffer]);
   let at = 0;
   const records = names.map(([id, text]) => {
     const record = u16(3, 1, 0x409, id, text.length, at);
@@ -124,11 +126,11 @@ function build() {
   const os2 = Buffer.concat([
     u16(4, ADVANCE, 400, 5, 0, 650, 600, 0, 75, 650, 600, 0, 350, 50, 260, 0),
     Buffer.alloc(10), u32(0, 0x10000000, 0, 0), Buffer.from("MEAR"),
-    u16(0x40, mapped[0][0], mapped.at(-1)[0], top, bottom, 0, top, -bottom), u32(1, 0),
+    u16(0x40, mapped[0][0], mapped.at(-1)![0], top, bottom, 0, top, -bottom), u32(1, 0),
     u16(1062, 1434, 0, 32, 1),
   ]);
 
-  const tables = {
+  const tables: Record<string, Buffer> = {
     COLR: Buffer.concat([
       u16(0, bases.length), u32(14, 14 + bases.length * 6), u16(layers.length),
       ...bases.map((b) => u16(...b)), ...layers.map((l) => u16(...l)),
@@ -152,7 +154,7 @@ function build() {
     post: u32(0x00030000, 0, 0, 1, 0, 0, 0, 0),
   };
 
-  const checksum = (b) => { const p = pad(b); let sum = 0; for (let i = 0; i < p.length; i += 4) sum = (sum + p.readUInt32BE(i)) >>> 0; return sum; };
+  const checksum = (b: Buffer) => { const p = pad(b); let sum = 0; for (let i = 0; i < p.length; i += 4) sum = (sum + p.readUInt32BE(i)) >>> 0; return sum; };
   const tags = Object.keys(tables).sort();
   const searchRange = 2 ** Math.floor(Math.log2(tags.length)) * 16;
   let offset = 12 + tags.length * 16;
@@ -170,5 +172,5 @@ function build() {
   return font;
 }
 
-module.exports = { build, FAMILY };
-if (require.main === module) fs.writeFileSync(path.resolve(process.argv[2]), build());
+export { build, FAMILY };
+if (process.argv[1] === import.meta.filename) fs.writeFileSync(path.resolve(process.argv[2]), build());

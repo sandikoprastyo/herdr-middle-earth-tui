@@ -1,10 +1,12 @@
 // The task tracker behind Kanban and Ringkasan: Jira, ClickUp, or none.
-"use strict";
-const config = require("./config");
+import type { Task, TaskSource } from "./types.ts";
+import * as jira from "./jira.ts";
+import * as clickup from "./clickup.ts";
+import * as config from "./config.ts";
 
-const TRACKERS = {
-  jira: { name: "Jira", client: require("./jira") },
-  clickup: { name: "ClickUp", client: require("./clickup") },
+const TRACKERS: Record<string, TaskSource> = {
+  jira: { name: "Jira", client: jira },
+  clickup: { name: "ClickUp", client: clickup },
 };
 const DONE_SHOWN = 10;
 
@@ -17,8 +19,8 @@ function tracker() {
 }
 
 // [[status, tasks]] in workflow order: open first, done and closed last and cut to the newest few.
-async function board({ client }) {
-  const columns = new Map();
+async function board({ client }: TaskSource): Promise<[string, Task[]][]> {
+  const columns = new Map<string, { name: string; rank: number; finished: boolean; tasks: Task[] }>();
   for (const task of await client.myTasks()) {
     const name = task.status.status.toUpperCase();
     const finished = task.status.type === "done" || task.status.type === "closed";
@@ -32,4 +34,4 @@ async function board({ client }) {
     .map((c) => [c.name, c.finished ? c.tasks.slice(0, DONE_SHOWN) : c.tasks]);
 }
 
-module.exports = { tracker, board, TRACKERS };
+export { tracker, board, TRACKERS };

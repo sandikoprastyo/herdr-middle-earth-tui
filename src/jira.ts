@@ -1,13 +1,13 @@
-// Jira issues assigned to me, in the task shape tracker.js reads.
+// Jira issues assigned to me, in the task shape tracker.ts reads.
 // Cloud (email + API token) and Server/Data Center (personal access token, no email).
-"use strict";
-const config = require("./config");
+import type { Task } from "./types.ts";
+import * as config from "./config.ts";
 
 const MAX_PAGES = 5;
 const FIELDS = "summary,status,priority,project,duedate,resolutiondate,updated";
 // Finished work older than this never reaches the board.
 const JQL = "assignee = currentUser() AND (statusCategory != Done OR resolved >= -30d) ORDER BY updated DESC";
-const TYPES = { new: "open", indeterminate: "custom", done: "done" };
+const TYPES: Record<string, string> = { new: "open", indeterminate: "custom", done: "done" };
 
 function connection() {
   const { jiraUrl, jiraEmail } = config.load();
@@ -24,8 +24,8 @@ function connection() {
   };
 }
 
-async function get({ base, authorization }, endpoint) {
-  let response;
+async function get({ base, authorization }: ReturnType<typeof connection>, endpoint: string): Promise<any> {
+  let response: Response;
   try {
     response = await fetch(`${base}${endpoint}`, { headers: { Authorization: authorization, Accept: "application/json" }, signal: AbortSignal.timeout(20_000) });
   } catch {
@@ -38,14 +38,14 @@ async function get({ base, authorization }, endpoint) {
   return response.json();
 }
 
-async function whoami() {
+async function whoami(): Promise<string> {
   const jira = connection();
   return (await get(jira, `/rest/api/${jira.cloud ? 3 : 2}/myself`)).displayName;
 }
 
-async function search(jira) {
+async function search(jira: ReturnType<typeof connection>) {
   const query = `jql=${encodeURIComponent(JQL)}&fields=${FIELDS}&maxResults=100`;
-  const issues = [];
+  const issues: any[] = [];
   let cursor = "";
   for (let page = 0; page < MAX_PAGES; page++) {
     // Cloud pages by token; Server still pages by offset.
@@ -57,9 +57,9 @@ async function search(jira) {
   return issues;
 }
 
-const time = (value) => (value ? String(Date.parse(value)) : null);
+const time = (value?: string) => (value ? String(Date.parse(value)) : null);
 
-async function myTasks() {
+async function myTasks(): Promise<Task[]> {
   const jira = connection();
   return (await search(jira)).map(({ key, fields }) => ({
     name: `${key} ${fields.summary}`,
@@ -73,4 +73,4 @@ async function myTasks() {
   }));
 }
 
-module.exports = { myTasks, whoami };
+export { myTasks, whoami };

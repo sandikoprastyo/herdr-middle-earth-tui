@@ -1,35 +1,51 @@
 // The Setting panel: every per-machine choice, checked before it is saved.
-"use strict";
-const config = require("./config");
-const forge = require("./forge");
-const { TRACKERS } = require("./tracker");
+import type { Failure, Line } from "./types.ts";
+import * as config from "./config.ts";
+import forge from "./forge.ts";
+import { TRACKERS } from "./tracker.ts";
 
-// ui: { line, button, gap, wrap, startInput, redraw, ACCENT, DIM, WARN, BAD, GOOD }
-module.exports = function settings(ui) {
+// The drawing helpers and colours the menu lends this panel.
+export interface Ui {
+  line(text: string, style?: string, act?: () => unknown): Line;
+  button(label: string, act: () => unknown, style?: string): Line;
+  gap: Line;
+  wrap(text: string, width: number): string[];
+  startInput(label: string, submit: (value: string) => void, text?: string): void;
+  redraw(): void;
+  ACCENT: string;
+  DIM: string;
+  WARN: string;
+  BAD: string;
+  GOOD: string;
+}
+
+type Choice = [value: string, label: string];
+type Key = "workspace" | "gitlabHost" | "ticketPrefix" | "notesDir" | "vpnScript" | "editor";
+export default function settings(ui: Ui) {
   const { line, button, gap, wrap, startInput, redraw, ACCENT, DIM, WARN, BAD, GOOD } = ui;
-  let pending = null; // { title, patch, status, ok } — a choice waiting for confirmation
-  let error = null;
+  let pending: { title: string; patch: Partial<config.Config>; status: string; ok?: boolean } | null = null; // { title, patch, status, ok } — a choice waiting for confirmation
+  let error: string | null = null;
 
-  const save = (patch) => {
+  const save = (patch: Partial<config.Config>) => {
     config.save(patch);
     pending = null;
   };
 
   // Test a connection first, then let the person decide whether to keep the choice.
-  function confirm(title, patch, test) {
-    const check = { title, patch, status: "Mengecek koneksi…" };
+  function confirm(title: string, patch: Partial<config.Config>, test: () => Promise<string>) {
+    const check: NonNullable<typeof pending> = { title, patch, status: "Mengecek koneksi…" };
     pending = check;
     test().then((who) => { check.status = `Terhubung: ${who}`; check.ok = true; },
       (failure) => { check.status = failure.message; })
       .then(redraw);
   }
 
-  const chooseForge = (choice, label) => {
+  const chooseForge = (choice: string, label: string) => {
     if (choice === "none") return save({ forge: choice });
     confirm(label, { forge: choice }, () => forge(choice).check());
   };
 
-  const testTracker = (choice) => confirm(TRACKERS[choice].name, { kanban: choice }, () => TRACKERS[choice].client.whoami());
+  const testTracker = (choice: string) => confirm(TRACKERS[choice].name, { kanban: choice }, () => TRACKERS[choice].client.whoami());
 
   // Jira needs an address first; only Cloud (atlassian.net) signs in with an email.
   const askJira = () => startInput("URL Jira, mis. https://nama.atlassian.net", (url) => {
@@ -41,41 +57,42 @@ module.exports = function settings(ui) {
     startInput("Email akun Jira", (email) => { config.save({ jiraEmail: email }); testTracker("jira"); }, config.load().jiraEmail);
   }, config.load().jiraUrl);
 
-  const chooseKanban = (choice) => {
+  const chooseKanban = (choice: string) => {
     if (choice === "none") return save({ kanban: choice });
     if (choice === "jira" && !config.load().jiraUrl) return askJira();
     testTracker(choice);
   };
 
-  const choose = (key, options) => {
+  const choose = (key: Key, options: Parameters<typeof config.pick>[0]) => {
     error = null;
     pick(options).then((value) => { if (value) save({ [key]: value }); }, (failure) => { error = failure.message; }).then(redraw);
   };
-  const pick = (options) => config.pick(options);
+  const pick = (options: Parameters<typeof config.pick>[0]) => config.pick(options);
 
-  const type = (label, key, current) => startInput(label, (value) => save({ [key]: value === "-" ? "" : value }), current);
+  const type = (label: string, key: Key, current: string) => startInput(label, (value) => save({ [key]: value === "-" ? "" : value }), current);
 
   return {
     reset() { pending = null; error = null; },
-    lines(width) {
+    lines(width: number): Line[] {
       if (pending) {
-        return [line(pending.title, ACCENT), ...wrap(pending.status, width).map((t) => line(t, pending.ok ? GOOD : WARN)), gap,
-          button(pending.ok ? "Simpan" : "Tetap simpan", () => save(pending.patch), pending.ok ? GOOD : WARN),
+        const { title, patch, status, ok } = pending;
+        return [line(title, ACCENT), ...wrap(status, width).map((t) => line(t, ok ? GOOD : WARN)), gap,
+          button(ok ? "Simpan" : "Tetap simpan", () => save(patch), ok ? GOOD : WARN),
           button("Batal", () => { pending = null; }, DIM)];
       }
       const now = config.load();
-      const out = [];
-      const section = (title, value) => {
+      const out: Line[] = [];
+      const section = (title: string, value: string) => {
         out.push(line(title, ACCENT));
         out.push(...wrap(value, width).map((t) => line(t, "1")));
       };
-      const options = (list, current, act) => {
+      const options = (list: Choice[], current: string, act: (value: string, label: string) => unknown) => {
         for (const [value, label] of list) out.push(button(`${current === value ? "●" : "○"} ${label}`, () => act(value, label), current === value ? GOOD : DIM));
         out.push(gap);
       };
       if (error) out.push(...wrap(error, width).map((t) => line(t, BAD)), gap);
 
-      const forges = [["gh", "GitHub (gh)"], ["glab", "GitLab (glab)"], ["none", "Tidak dipakai"]];
+      const forges: Choice[] = [["gh", "GitHub (gh)"], ["glab", "GitLab (glab)"], ["none", "Tidak dipakai"]];
       section("PR & ISSUE", forges.find(([v]) => v === now.forge)?.[1] ?? "belum dipilih");
       options(forges, now.forge, chooseForge);
       if (now.forge === "glab") {
@@ -83,7 +100,7 @@ module.exports = function settings(ui) {
         out.push(button("Ubah host", () => type("Host GitLab, '-' untuk bawaan", "gitlabHost", now.gitlabHost), DIM), gap);
       }
 
-      const boards = [["jira", "Jira"], ["clickup", "ClickUp"], ["none", "Tidak dipakai"]];
+      const boards: Choice[] = [["jira", "Jira"], ["clickup", "ClickUp"], ["none", "Tidak dipakai"]];
       section("KANBAN", boards.find(([v]) => v === now.kanban)?.[1] ?? "belum dipilih");
       options(boards, now.kanban, chooseKanban);
       if (now.kanban === "jira" || (now.jiraUrl && now.kanban !== "none")) {

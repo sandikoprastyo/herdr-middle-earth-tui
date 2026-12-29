@@ -1,6 +1,6 @@
 // ClickUp tasks assigned to me. The personal token (pk_...) is read on every load.
-"use strict";
-const config = require("./config");
+import type { Task } from "./types.ts";
+import * as config from "./config.ts";
 
 const MAX_PAGES = 5;
 
@@ -10,8 +10,8 @@ function token() {
   return value;
 }
 
-async function get(endpoint, key) {
-  let response;
+async function get(endpoint: string, key: string): Promise<any> {
+  let response: Response;
   try {
     response = await fetch(`https://api.clickup.com/api/v2${endpoint}`, { headers: { Authorization: key }, signal: AbortSignal.timeout(20_000) });
   } catch {
@@ -22,11 +22,11 @@ async function get(endpoint, key) {
   return response.json();
 }
 
-async function myTasks() {
+async function myTasks(): Promise<Task[]> {
   const key = token();
   const [{ user }, { teams }] = await Promise.all([get("/user", key), get("/team", key)]);
-  const perTeam = await Promise.all(teams.map(async (team) => {
-    const tasks = [];
+  const perTeam = await Promise.all(teams.map(async (team: { id: string }) => {
+    const tasks: Task[] = [];
     for (let page = 0; page < MAX_PAGES; page++) {
       const reply = await get(`/team/${team.id}/task?assignees[]=${user.id}&subtasks=true&include_closed=true&order_by=updated&page=${page}`, key);
       tasks.push(...reply.tasks);
@@ -37,6 +37,6 @@ async function myTasks() {
   return perTeam.flat();
 }
 
-const whoami = async () => (await get("/user", token())).user.username;
+const whoami = async (): Promise<string> => (await get("/user", token())).user.username;
 
-module.exports = { myTasks, whoami };
+export { myTasks, whoami };

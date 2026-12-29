@@ -1,13 +1,12 @@
 // One wiki page in its own tab: pixel art drawn with half blocks, then the story.
-// `node wiki.js <key> [rare]`, or HME_WIKI=<key> and HME_RARE=1.
-"use strict";
-const { page } = require("./wikipage");
+// `node wiki.ts <key> [rare]`, or HME_WIKI=<key> and HME_RARE=1.
+import { page } from "./wikipage.ts";
 
-const key = process.argv[2] ?? process.env.HME_WIKI;
+const key = process.argv[2] ?? process.env.HME_WIKI ?? "";
 const rare = process.argv[3] === "rare" || process.env.HME_RARE === "1";
 
 const ESC = "\x1b[";
-const paint = (code, text) => `${ESC}${code}m${text}${ESC}0m`;
+const paint = (code: string, text: string) => `${ESC}${code}m${text}${ESC}0m`;
 const DIM = "38;2;160;142;118";
 
 let scroll = 0;
@@ -27,12 +26,12 @@ function quit() {
   process.exit(0);
 }
 
-const move = (step) => { scroll += step; draw(); };
+const move = (step: number) => { scroll += step; draw(); };
 
 process.stdout.write(`${ESC}?1049h${ESC}?25l${ESC}?1000h${ESC}?1006h`);
 process.stdin.setRawMode(true);
 process.stdin.setEncoding("utf8");
-process.stdin.on("data", (data) => {
+process.stdin.on("data", (data: string) => {
   const mouse = [...data.matchAll(/\x1b\[<(\d+);(\d+);(\d+)([Mm])/g)];
   if (mouse.length) {
     for (const [, code, x, y, kind] of mouse) {
