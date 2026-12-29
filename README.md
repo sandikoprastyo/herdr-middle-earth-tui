@@ -18,7 +18,7 @@ Tema Lord of the Rings untuk [Herdr](https://herdr.dev) versi terminal, plus men
 | Files | PDF, Word, Excel, gambar untuk dibaca Gandalf |
 | Changes | Perubahan lokal semua repo, dengan diff dan review |
 | Worker | Daftar agent, klik untuk pindah |
-| Wiki | Cerita tokoh dan tempat, dengan gambar pixel, di panel atau di tab baru |
+| Wiki | Cerita 21 tokoh dan 15 tempat, dengan gambar pixel, di panel atau di tab baru |
 | Setting | Pilih gh/glab, sumber Kanban, folder project, dan lainnya |
 
 ## Syarat
