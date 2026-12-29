@@ -13,6 +13,7 @@ const changes = require("./changes");
 const settings = require("./settings");
 const lore = require("./lore");
 const { icon } = require("./icons");
+const { page } = require("./wikipage");
 const path = require("node:path");
 
 const run = promisify(execFile);
@@ -93,6 +94,7 @@ function ui() {
   let rows = new Map();
   let input = null; // { label, text, submit }
   let openNote = null; // file path of the note being read
+  let wiki = null; // { entry, rare } of the page being read
   let deleting = false; // the open note awaits delete confirmation
   let fileError = null;
   let openDiff = null; // { name, file, lines } of the file being read in Changes
@@ -266,7 +268,7 @@ function ui() {
   function show(name) {
     active = ITEMS.findIndex(([, n]) => n === name);
     scroll = 0;
-    input = openNote = openDiff = vpn = null;
+    input = openNote = openDiff = wiki = vpn = null;
     deleting = false;
     data = {};
     setting.reset();
@@ -395,13 +397,23 @@ function ui() {
   }
 
   const wikiLink = (entry, label, rare, style = "0") => line(label, style, () => {
-    active = null;
-    later(() => resize(false));
-    later(() => openWiki(entry, rare));
-    return "moved";
+    if (view() !== "Wiki") show("Wiki");
+    wiki = { entry, rare };
+    scroll = 0;
   });
 
   function wikiLines(width) {
+    if (wiki) {
+      const { entry, rare } = wiki;
+      const openTab = () => {
+        active = null;
+        later(() => resize(false));
+        later(() => openWiki(entry, rare));
+        return "moved";
+      };
+      return [button("‹ Semua", () => { wiki = null; scroll = 0; }, DIM), button("Buka di tab", openTab, DIM),
+        ...page(entry.key, rare, width).map((text) => line(text, "0"))];
+    }
     const out = [];
     const present = (data.Wiki ?? []).map((label) => ({ label, hero: lore.heroNamed(label) })).filter((a) => a.hero);
     if (present.length) {
@@ -571,7 +583,7 @@ function ui() {
     if (x === FOLDED || row < 0 || row % step || row / step >= ITEMS.length) return release();
     active = active === row / step ? null : row / step;
     scroll = 0;
-    input = openNote = openDiff = vpn = fileError = null;
+    input = openNote = openDiff = wiki = vpn = fileError = null;
     deleting = false;
     data = {};
     setting.reset();
