@@ -58,6 +58,33 @@ To update, run `git pull`, then `node install.ts` again. Your notes, settings an
 
 For agent status to be detected, install the integration for the agent you use, for example `herdr integration install claude`.
 
+## Spaces, tabs and agents
+
+A space holds any number of agents. Each **pane** runs one agent:
+
+```
+Space (e.g. Rivendell)
+├── Tab 1
+│   ├── Pane: omp    → Sam
+│   └── Pane: claude → Gimli
+└── Tab 2
+    └── Pane: agy    → Gollum
+```
+
+Press `Ctrl+B`, release it, then the second key:
+
+| Keys | Result |
+|---|---|
+| `Ctrl+B` then `V` | New pane beside this one |
+| `Ctrl+B` then `-` | New pane below |
+| `Ctrl+B` then `C` | New tab |
+| `Ctrl+B` then `Shift+N` | New space |
+| `Ctrl+B` then `X` | Close the pane |
+
+These are Herdr's default keys. Start `omp`, `claude`, `agy` or another agent in the new pane: it gets its own character and appears in the sidebar and the **Worker** menu. Realm names belong to spaces, character names to agents.
+
+Herdr detects many [other agents](https://herdr.dev/tui/docs/agents/) too. The model and context bar are read from the agent's screen, so some agents show only one of them, or neither.
+
 ## First-time setup
 
 Open the menu with **Ctrl+Alt+M** (or `Ctrl+B` then `M`) and click **⚙ Setting**:
