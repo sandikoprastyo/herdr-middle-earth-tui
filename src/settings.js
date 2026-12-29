@@ -112,6 +112,9 @@ module.exports = function settings(ui) {
       if (now.vpnScript) out.push(button("Kosongkan", () => save({ vpnScript: "" }), DIM));
       out.push(gap);
 
+      section("IKON TOKOH", now.pixelIcons ? "Pixel (perlu font, hanya di Windows Terminal)" : "Emoji");
+      out.push(button(now.pixelIcons ? "Ganti ke emoji" : "Ganti ke pixel", () => save({ pixelIcons: !now.pixelIcons }), DIM), gap);
+
       section("EDITOR", config.editor());
       out.push(button("Pilih program", () => choose("editor", { title: "Editor", filter: "Program|*.exe" }), DIM));
       return out;

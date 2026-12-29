@@ -8,6 +8,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { DATA } = require("./config");
 const lore = require("./lore");
+const { icon } = require("./icons");
 
 const STATE = path.join(DATA, "state.json");
 const USAGE = path.join(DATA, "usage.json");
@@ -15,8 +16,8 @@ const HERDR = process.env.HERDR_BIN_PATH || "herdr";
 const USAGE_EVERY_MS = 5 * 60_000;
 
 // Gandalf answers the Inbox, so no ordinary agent takes his name.
-const HEROES = Object.fromEntries(lore.HEROES.filter((h) => h.key !== "gandalf").map((h) => [h.name, [h.icon, h.rare]]));
-const REALMS = lore.REALMS.map((r) => `${r.icon} ${r.name}`);
+const HEROES = Object.fromEntries(lore.HEROES.filter((h) => h.key !== "gandalf").map((h) => [h.name, h]));
+const REALMS = lore.REALMS.map((r) => `${icon(r)} ${r.name}`);
 const JOURNEY = [[60, "Into Mordor"], [30, "Into the Wild"], [10, "Far from home"], [0, "On the road"]];
 const STATUS = { idle: "Resting", blocked: "Awaits counsel", done: "Returned", unknown: "Lost" };
 
@@ -75,8 +76,8 @@ const bar = (pct) => {
 };
 
 async function updateAgent(agent, member, since) {
-  const [emoji, rareName] = HEROES[member.hero];
-  const name = `${emoji} ${member.rare ? rareName : member.hero}`;
+  const hero = HEROES[member.hero];
+  const name = `${icon(hero, member.rare)} ${member.rare ? hero.rare : member.hero}`;
   const minutes = (Date.now() - since) / 60_000;
   const status = agent.agent_status === "working"
     ? JOURNEY.find(([from]) => minutes >= from)[1]

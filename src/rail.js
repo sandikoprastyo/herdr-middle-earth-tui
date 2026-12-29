@@ -12,6 +12,7 @@ const summary = require("./summary");
 const changes = require("./changes");
 const settings = require("./settings");
 const lore = require("./lore");
+const { icon } = require("./icons");
 const path = require("node:path");
 
 const run = promisify(execFile);
@@ -201,7 +202,7 @@ function ui() {
     for (const turn of note.turns) {
       const gandalf = turn.who === "Gandalf";
       wantsVpn = gandalf && turn.text.includes("[[VPN]]");
-      out.push(line(gandalf ? "🧙 Gandalf" : "Lu", gandalf ? ACCENT : GOOD));
+      out.push(line(gandalf ? `${icon(lore.HEROES[0])} Gandalf` : "Lu", gandalf ? ACCENT : GOOD));
       out.push(...wrap(turn.text.replaceAll("[[VPN]]", "").trim(), width).map((t) => line(t, "0")), gap);
     }
     if (note.pending) return [...out, line("Gandalf sedang mikir…", WARN)];
@@ -409,9 +410,9 @@ function ui() {
       out.push(gap);
     }
     out.push(line("TOKOH", ACCENT));
-    for (const hero of lore.HEROES) out.push(wikiLink(hero, clip(`${hero.icon} ${hero.name}`, width)));
+    for (const hero of lore.HEROES) out.push(wikiLink(hero, clip(`${icon(hero)} ${hero.name}`, width)));
     out.push(gap, line("TEMPAT (nama space)", ACCENT));
-    for (const realm of lore.REALMS) out.push(wikiLink(realm, clip(`${realm.icon} ${realm.name}`, width)));
+    for (const realm of lore.REALMS) out.push(wikiLink(realm, clip(`${icon(realm)} ${realm.name}`, width)));
     return out;
   }
 

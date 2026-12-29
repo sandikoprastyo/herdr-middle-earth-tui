@@ -87,10 +87,54 @@ if (next !== current) {
   fs.writeFileSync(CONFIG, next);
 }
 
+// The pixel icon font, installed for this user only. A new name per content: a font in use can't be overwritten.
+const { build, FAMILY } = require(path.join(APP, "font.js"));
+const font = build();
+const fonts = path.join(process.env.LOCALAPPDATA, "Microsoft", "Windows", "Fonts");
+const fontFile = path.join(fonts, `middle-earth-icons-${require("node:crypto").createHash("sha1").update(font).digest("hex").slice(0, 8)}.ttf`);
+let fontReady = fs.existsSync(fontFile);
+if (!fontReady) {
+  fs.mkdirSync(fonts, { recursive: true });
+  fs.writeFileSync(fontFile, font);
+  fontReady = true;
+}
+if (withHerdr) {
+  run("reg", ["add", "HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts", "/v", `${FAMILY} (TrueType)`, "/t", "REG_SZ", "/d", fontFile, "/f"]);
+  // Tell running programs about the new font.
+  run("powershell", ["-NoProfile", "-Command", `Add-Type -Name F -Namespace M -MemberDefinition '[DllImport("gdi32.dll")]public static extern int AddFontResourceW([MarshalAs(UnmanagedType.LPWStr)]string p);[DllImport("user32.dll")]public static extern bool PostMessage(System.IntPtr h,uint m,System.IntPtr w,System.IntPtr l);'; [void][M.F]::AddFontResourceW('${fontFile}'); [void][M.F]::PostMessage([IntPtr]0xffff, 0x1D, [IntPtr]::Zero, [IntPtr]::Zero)`]);
+}
+
 // A Windows Terminal profile with the backdrop, unless one exists already.
 const local = process.env.LOCALAPPDATA;
 const settingsFiles = ["Microsoft.WindowsTerminal_8wekyb3d8bbwe", "Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe"]
   .map((p) => path.join(local, "Packages", p, "LocalState", "settings.json"));
+// Name the icon font as a fallback behind each profile's own font, so every tab can draw it.
+let fallbackSet = false;
+for (const file of settingsFiles.filter((f) => fs.existsSync(f))) {
+  const text = fs.readFileSync(file, "utf8");
+  let settings;
+  try { settings = JSON.parse(text); } catch {
+    console.log(`Tambahkan sendiri di Windows Terminal: font face "Cascadia Mono, ${FAMILY}" (${file} tidak bisa dibaca otomatis).`);
+    continue;
+  }
+  const profiles = settings.profiles ?? (settings.profiles = {});
+  const withFallback = (profile) => {
+    const face = profile.font?.face ?? "Cascadia Mono";
+    if (!face.includes(FAMILY)) profile.font = { ...profile.font, face: `${face}, ${FAMILY}` };
+  };
+  withFallback(profiles.defaults ?? (profiles.defaults = {}));
+  for (const profile of profiles.list ?? []) if (profile.font?.face) withFallback(profile);
+  const next = `${JSON.stringify(settings, null, 4)}\n`;
+  if (JSON.stringify(JSON.parse(text)) !== JSON.stringify(settings)) {
+    fs.copyFileSync(file, `${file}.bak-${Date.now()}`);
+    fs.writeFileSync(file, next);
+  }
+  fallbackSet = true;
+}
+const config = require(path.join(APP, "config.js"));
+// Only the first time: a later choice of emoji in Setting stays.
+if (fontReady && fallbackSet && config.readJson(path.join(DATA, "config.json"), {}).pixelIcons === undefined) config.save({ pixelIcons: true });
+
 const hasProfile = settingsFiles.some((f) => fs.existsSync(f) && fs.readFileSync(f, "utf8").includes('"Herdr Middle-earth"'));
 if (!hasProfile) {
   const fragment = path.join(local, "Microsoft", "Windows Terminal", "Fragments", "MiddleEarth");
@@ -118,16 +162,18 @@ if (!hasProfile) {
 if (withHerdr) {
   try { herdr("plugin", "unlink", "middle-earth"); } catch {}
   herdr("plugin", "link", APP);
+  let panes = null;
   try {
     herdr("server", "reload-config");
-    // Reopen menus so they run the new code.
-    const panes = JSON.parse(herdr("pane", "list")).result.panes;
-    for (const pane of panes.filter((p) => p.label === "menu")) herdr("pane", "close", pane.pane_id);
-    for (const pane of panes.filter((p) => p.label !== "menu")) {
-      execFileSync("node", [path.join(APP, "rail.js"), "--ensure"], { env: { ...process.env, HERDR_PANE_ID: pane.pane_id }, stdio: "ignore" });
-    }
+    panes = JSON.parse(herdr("pane", "list")).result.panes;
   } catch {
     console.log("Herdr belum jalan: menu muncul di tab baru setelah dibuka.");
+  }
+  // Reopen menus so they run the new code. A pane may close on its own meanwhile.
+  const attempt = (job) => { try { job(); } catch {} };
+  for (const pane of panes?.filter((p) => p.label === "menu") ?? []) attempt(() => herdr("pane", "close", pane.pane_id));
+  for (const pane of panes?.filter((p) => p.label !== "menu") ?? []) {
+    attempt(() => execFileSync("node", [path.join(APP, "rail.js"), "--ensure"], { env: { ...process.env, HERDR_PANE_ID: pane.pane_id }, stdio: "ignore" }));
   }
 }
 

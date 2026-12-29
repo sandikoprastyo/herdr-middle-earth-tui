@@ -6,6 +6,7 @@ Tema Lord of the Rings untuk [Herdr](https://herdr.dev) versi terminal, plus men
 
 - Warna Mordor (gelap) dan Shire (terang), nama karakter di tiap agent, nama realm di tiap space, dan suara notifikasi.
 - Profil Windows Terminal dengan backdrop.
+- Ikon pixel tiap tokoh dan tempat di sidebar, lewat font ikon yang dibuat saat instalasi. Di luar Windows Terminal ikonnya tampil sebagai kotak; ganti ke emoji di menu Setting.
 - Menu kanan:
 
 | Menu | Isi |

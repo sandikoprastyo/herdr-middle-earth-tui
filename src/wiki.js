@@ -1,9 +1,9 @@
 // One wiki page in its own tab: pixel art drawn with half blocks, then the story.
 // `node wiki.js <key> [rare]`, or HME_WIKI=<key> and HME_RARE=1.
 "use strict";
-const fs = require("node:fs");
-const path = require("node:path");
 const { HEROES, REALMS } = require("./lore");
+const { sprite } = require("./sprite");
+const { icon } = require("./icons");
 
 const key = process.argv[2] ?? process.env.HME_WIKI;
 const rare = process.argv[3] === "rare" || process.env.HME_RARE === "1";
@@ -14,22 +14,6 @@ const ESC = "\x1b[";
 const paint = (code, text) => `${ESC}${code}m${text}${ESC}0m`;
 const ACCENT = "1;38;2;224;102;46";
 const DIM = "38;2;160;142;118";
-
-// The sprites are SVGs made only of 1-unit-high <rect>s on a square grid.
-function sprite(name) {
-  const svg = fs.readFileSync(path.join(__dirname, "sprites", `${name}.svg`), "utf8");
-  const size = Number(svg.match(/viewBox="0 0 (\d+)/)[1]);
-  const pixels = Array.from({ length: size }, () => Array(size).fill(null));
-  for (const [rect] of svg.matchAll(/<rect [^>]*>/g)) {
-    const at = (attr, fallback) => rect.match(new RegExp(`\\s${attr}="([^"]*)"`))?.[1] ?? fallback;
-    const [x, y, w, h] = ["x", "y", "width", "height"].map((a) => Number(at(a, 0)));
-    const fill = at("fill", "");
-    if (!/^#[0-9a-f]{6}$/i.test(fill)) continue;
-    const color = [1, 3, 5].map((i) => parseInt(fill.slice(i, i + 2), 16)).join(";");
-    for (let row = y; row < Math.min(size, y + h); row++) pixels[row].fill(color, x, Math.min(size, x + w));
-  }
-  return pixels;
-}
 
 // Two pixel rows per text row: the upper one is the glyph's colour, the lower its background.
 function blocks(pixels) {
@@ -62,7 +46,7 @@ function page(width) {
   const artWidth = hero ? 24 : 16;
   const beside = width >= artWidth + 40;
   const textWidth = Math.max(20, Math.min(76, width - 4 - (beside ? artWidth + 3 : 0)));
-  const head = [paint(ACCENT, `${entry.icon}  ${name.toUpperCase()}`), paint(DIM, entry.title), ""];
+  const head = [paint(ACCENT, `${icon(entry, Boolean(hero) && rare)}  ${name.toUpperCase()}`), paint(DIM, entry.title), ""];
   for (const [label, value] of entry.facts) {
     wrap(value, textWidth - 15).forEach((part, i) => head.push(`${paint(DIM, (i ? "" : label).padEnd(14))} ${part}`));
   }
