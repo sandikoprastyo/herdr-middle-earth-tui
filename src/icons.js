@@ -9,7 +9,7 @@ const REALM_BASE = 0xee80;
 
 // Every drawing in the font: [sprite name, first code point].
 const GLYPHS = [
-  ...HEROES.flatMap((h, i) => [[h.key, HERO_BASE + i * 4], [`${h.key}-rare`, HERO_BASE + i * 4 + 2]]),
+  ...HEROES.flatMap((h, i) => [[h.key, HERO_BASE + i * 4], ...(h.rare ? [[`${h.key}-rare`, HERO_BASE + i * 4 + 2]] : [])]),
   ...REALMS.map((r, i) => [r.key, REALM_BASE + i * 2]),
 ];
 const POINTS = new Map(GLYPHS);

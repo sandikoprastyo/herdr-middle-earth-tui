@@ -39,7 +39,7 @@ function page(key, rare, width) {
   if (!entry) return ["", `  Halaman wiki tidak ditemukan: ${key}`];
   const name = hero && rare ? hero.rare : entry.name;
   const art = blocks(sprite(hero ? (rare ? `${key}-rare` : key) : key));
-  const artWidth = hero ? 24 : 16;
+  const artWidth = sprite(key).length;
   const beside = width >= artWidth + 40;
   const textWidth = Math.max(20, Math.min(76, width - 4 - (beside ? artWidth + 3 : 0)));
   const head = [paint(ACCENT, `${icon(entry, Boolean(hero) && rare)}  ${name.toUpperCase()}`), ...wrap(entry.title, textWidth).map((l) => paint(DIM, l)), ""];
@@ -50,7 +50,7 @@ function page(key, rare, width) {
     ? Array.from({ length: Math.max(art.length, head.length) }, (_, i) => `  ${art[i] ?? " ".repeat(artWidth)}   ${head[i] ?? ""}`)
     : [...art.map((l) => `  ${l}`), "", ...head.map((l) => `  ${l}`)];
   const body = entry.story.flatMap((paragraph) => ["", ...wrap(paragraph, Math.min(76, width - 4)).map((l) => `  ${l}`)]);
-  if (hero && !rare) body.push("", `  ${paint(DIM, `Edisi langka: ${hero.rare}`)}`);
+  if (hero?.rare && !rare) body.push("", `  ${paint(DIM, `Edisi langka: ${hero.rare}`)}`);
   return ["", ...top, "", `  ${paint(DIM, "─".repeat(Math.min(76, width - 4)))}`, ...body, ""];
 }
 

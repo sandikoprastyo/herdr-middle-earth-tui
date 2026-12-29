@@ -16,7 +16,7 @@ const HERDR = process.env.HERDR_BIN_PATH || "herdr";
 const USAGE_EVERY_MS = 5 * 60_000;
 
 // Gandalf answers the Inbox, so no ordinary agent takes his name.
-const HEROES = Object.fromEntries(lore.HEROES.filter((h) => h.key !== "gandalf").map((h) => [h.name, h]));
+const HEROES = Object.fromEntries(lore.HEROES.filter((h) => h.key !== "gandalf" && !h.reserved).map((h) => [h.name, h]));
 const REALMS = lore.REALMS.map((r) => `${icon(r)} ${r.name}`);
 const JOURNEY = [[60, "Into Mordor"], [30, "Into the Wild"], [10, "Far from home"], [0, "On the road"]];
 const STATUS = { idle: "Resting", blocked: "Awaits counsel", done: "Returned", unknown: "Lost" };
@@ -77,7 +77,8 @@ const bar = (pct) => {
 
 async function updateAgent(agent, member, since) {
   const hero = HEROES[member.hero];
-  const name = `${icon(hero, member.rare)} ${member.rare ? hero.rare : member.hero}`;
+  const rare = member.rare && Boolean(hero.rare);
+  const name = `${icon(hero, rare)} ${rare ? hero.rare : member.hero}`;
   const minutes = (Date.now() - since) / 60_000;
   const status = agent.agent_status === "working"
     ? JOURNEY.find(([from]) => minutes >= from)[1]
