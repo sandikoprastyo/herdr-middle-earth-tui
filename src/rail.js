@@ -12,6 +12,7 @@ const summary = require("./summary");
 const changes = require("./changes");
 const settings = require("./settings");
 const lore = require("./lore");
+const music = require("./music");
 const { icon } = require("./icons");
 const { page } = require("./wikipage");
 const path = require("node:path");
@@ -22,7 +23,7 @@ const herdr = async (...args) => (await run(HERDR, args, { windowsHide: true, en
 const api = async (...args) => JSON.parse(await herdr(...args)).result;
 
 const LABEL = "menu";
-const ITEMS = [["◈", "Inbox"], ["⑂", "PR"], ["◎", "Issue"], ["▦", "Kanban"], ["▥", "Ringkasan"], ["▤", "Files"], ["±", "Changes"], ["☻", "Worker"], ["❖", "Wiki"], ["⚙", "Setting"]];
+const ITEMS = [["◈", "Inbox"], ["⑂", "PR"], ["◎", "Issue"], ["▦", "Kanban"], ["▥", "Ringkasan"], ["▤", "Files"], ["±", "Changes"], ["☻", "Worker"], ["❖", "Wiki"], ["♪", "Musik"], ["⚙", "Setting"]];
 const FOLDED = 16;
 const OPEN_SHARE = 0.45;
 const ESC = "\x1b[";
@@ -97,6 +98,7 @@ function ui() {
   let wiki = null; // { entry, rare } of the page being read
   let deleting = false; // the open note awaits delete confirmation
   let fileError = null;
+  let musicError = null;
   let openDiff = null; // { name, file, lines } of the file being read in Changes
   let vpn = null; // { confirm } or { message }
   let data = {}; // per-view fetched data
@@ -428,6 +430,29 @@ function ui() {
     return out;
   }
 
+  function addSong() {
+    const types = music.TYPES.map((t) => `*.${t}`).join(";");
+    config.pick({ title: "Pilih lagu", filter: `Audio|${types}` })
+      .then((source) => { if (source) music.set({ on: true, track: music.add(source) }); musicError = null; },
+        (error) => { musicError = error.message; })
+      .catch((error) => { musicError = error.message; })
+      .then(draw);
+  }
+
+  function musicLines(width) {
+    const { on, track, volume } = music.state();
+    const louder = (step) => () => music.set({ volume: Math.max(0, Math.min(100, volume + step)) });
+    const out = [button(on ? "■ Stop" : "▶ Putar", () => music.set({ on: !on }), on ? WARN : GOOD), gap, line("LAGU", ACCENT)];
+    for (const song of music.tracks()) {
+      const picked = song.file === track;
+      out.push(button(clip(`${picked ? "●" : "○"} ${song.name}`, width - 4), () => music.set({ on: true, track: song.file }), picked ? GOOD : DIM));
+    }
+    out.push(gap, line(`VOLUME ${volume}%`, ACCENT), button("− Pelankan", louder(-10), DIM), button("+ Keraskan", louder(10), DIM),
+      gap, button("+ Tambah lagu sendiri", addSong), button("Buka folder lagu", () => config.launch("explorer.exe", [music.DIR]), DIM));
+    if (musicError) out.push(gap, ...wrap(musicError, width).map((t) => line(t, BAD)));
+    return out;
+  }
+
   function workerLines(width) {
     const workers = data.Worker;
     if (!workers) return [line("Memuat…", DIM)];
@@ -463,6 +488,7 @@ function ui() {
     Changes: changeLines,
     Worker: workerLines,
     Wiki: wikiLines,
+    Musik: musicLines,
     Setting: (w) => setting.lines(w),
   };
 
@@ -583,7 +609,7 @@ function ui() {
     if (x === FOLDED || row < 0 || row % step || row / step >= ITEMS.length) return release();
     active = active === row / step ? null : row / step;
     scroll = 0;
-    input = openNote = openDiff = wiki = vpn = fileError = null;
+    input = openNote = openDiff = wiki = vpn = fileError = musicError = null;
     deleting = false;
     data = {};
     setting.reset();
@@ -644,6 +670,7 @@ function ui() {
   });
   draw();
   later(() => resize(false));
+  music.start(); // resume after a reboot if it was left on
   setInterval(() => {
     inbox = notes.list();
     if (view() === "Worker") load("Worker");

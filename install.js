@@ -131,6 +131,8 @@ for (const file of settingsFiles.filter((f) => fs.existsSync(f))) {
   }
   fallbackSet = true;
 }
+require(path.join(APP, "music.js")).build();
+
 const config = require(path.join(APP, "config.js"));
 // Only the first time: a later choice of emoji in Setting stays.
 if (fontReady && fallbackSet && config.readJson(path.join(DATA, "config.json"), {}).pixelIcons === undefined) config.save({ pixelIcons: true });

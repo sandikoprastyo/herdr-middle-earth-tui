@@ -19,6 +19,7 @@ Tema Lord of the Rings untuk [Herdr](https://herdr.dev) versi terminal, plus men
 | Changes | Perubahan lokal semua repo, dengan diff dan review |
 | Worker | Daftar agent, klik untuk pindah |
 | Wiki | Cerita 21 tokoh dan 15 tempat, dengan gambar pixel, di panel atau di tab baru |
+| Musik | Musik latar santai, epik, atau sedih (dibuat oleh skrip, bukan soundtrack film), atau lagu sendiri (mp3, wav, m4a, wma). Berhenti sementara saat tidak ada jendela Herdr |
 | Setting | Pilih gh/glab, sumber Kanban, folder project, dan lainnya |
 
 ## Syarat
