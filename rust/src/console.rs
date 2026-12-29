@@ -32,6 +32,7 @@ struct BufferInfo {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetStdHandle(id: u32) -> Handle;
+    fn SetHandleInformation(handle: Handle, mask: u32, flags: u32) -> i32;
     fn GetConsoleMode(handle: Handle, mode: *mut u32) -> i32;
     fn SetConsoleMode(handle: Handle, mode: u32) -> i32;
     fn ReadConsoleW(handle: Handle, buffer: *mut u16, len: u32, read: *mut u32, control: *const c_void) -> i32;
@@ -58,6 +59,15 @@ pub fn raw_mode() {
         }
         if GetConsoleMode(output, &mut mode) != 0 {
             SetConsoleMode(output, mode | VT_OUTPUT);
+        }
+    }
+}
+
+/// Stops children from inheriting our standard handles.
+pub fn keep_handles_private() {
+    for id in [STDIN, STDOUT, -12i32 as u32] {
+        unsafe {
+            SetHandleInformation(GetStdHandle(id), 1, 0);
         }
     }
 }

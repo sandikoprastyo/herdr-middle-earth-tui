@@ -1,5 +1,5 @@
 //! The Worker view: every agent, with a click to jump to it.
-use crate::herdr::{api, list, text};
+use crate::herdr::{self, list, text};
 use std::collections::HashMap;
 
 pub struct Worker {
@@ -12,20 +12,9 @@ pub struct Worker {
     pub title: String,
 }
 
-/// Names and rare names of src/lore.ts, to offer "Siapa dia?" for a known character.
-const HEROES: &[&str] = &[
-    "Gandalf", "Gandalf the White", "Aragorn", "King Elessar", "Frodo", "Frodo Elf-friend", "Sam", "Samwise the Gardener",
-    "Legolas", "Prince Legolas", "Gimli", "Gimli of Helm's Deep", "Sauron", "Annatar", "Boromir", "Merry", "Pippin", "Arwen",
-    "Éowyn", "Théoden", "Éomer", "Bilbo", "Saruman", "Gollum", "Elrond", "Galadriel", "Faramir", "Treebeard",
-];
-
-pub fn is_hero(label: &str) -> bool {
-    HEROES.iter().any(|name| label.ends_with(name))
-}
-
 pub fn load() -> Result<Vec<Worker>, String> {
-    let agents = api(&["agent", "list"])?;
-    let workspaces = api(&["workspace", "list"])?;
+    let agents = herdr::agents()?;
+    let workspaces = herdr::workspaces()?;
     let spaces: HashMap<&str, &str> = list(&workspaces["workspaces"]).iter().map(|w| (text(&w["workspace_id"]), text(&w["label"]))).collect();
     Ok(list(&agents["agents"])
         .iter()

@@ -1,0 +1,296 @@
+//! `menu status`: Herdr runs it every few seconds. It casts a hero on each agent, reports the
+//! sidebar tokens and prints the status line. Same state.json and usage.json as src/status.ts.
+use crate::data::{self, Entry};
+use crate::herdr::{self, list, text};
+use regex_lite::Regex;
+use serde_json::{Map, Value, json};
+use std::collections::HashSet;
+use std::hash::{BuildHasher, Hasher};
+use std::os::windows::process::CommandExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const USAGE_EVERY_MS: u64 = 5 * 60_000;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+fn write_json(path: &Path, value: &Value) -> Result<(), String> {
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, value.to_string()).and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn random() -> u64 {
+    std::collections::hash_map::RandomState::new().build_hasher().finish()
+}
+
+/// Gandalf answers the Inbox, so no ordinary agent takes his name.
+fn pool() -> Vec<&'static Entry> {
+    data::heroes().iter().filter(|h| h.key != "gandalf" && !h.reserved).collect()
+}
+
+fn cast(used: &[String]) -> Value {
+    let count = |name: &str| used.iter().filter(|u| *u == name).count();
+    let pool = pool();
+    let fewest = pool.iter().map(|h| count(&h.name)).min().unwrap_or(0);
+    let free: Vec<_> = pool.iter().filter(|h| count(&h.name) == fewest).collect();
+    let hero = free[random() as usize % free.len()];
+    json!({ "hero": hero.name, "rare": random() % 10 == 0 })
+}
+
+// Statuslines sit at the bottom, so only the last lines count, newest first.
+fn parse_screen(screen: &str) -> (Option<String>, Option<u32>) {
+    let lines: Vec<&str> = screen.split('\n').filter(|l| !l.trim().is_empty()).collect();
+    let recent: Vec<&str> = lines.iter().rev().take(12).copied().collect();
+    let first = |patterns: &[&str]| -> Option<String> {
+        let patterns: Vec<Regex> = patterns.iter().map(|p| Regex::new(p).expect("pattern")).collect();
+        recent.iter().find_map(|line| patterns.iter().find_map(|p| p.captures(line).map(|m| m[1].to_string())))
+    };
+    let left = first(&[r"(?i)Context left until auto-compact:\s*(\d{1,3})%", r"(?i)(\d{1,3})% context left"]);
+    let used = first(&[
+        r"▶[─╎┃]*(\d{1,3})%", // omp
+        r"\bctx (\d{1,3})%",
+        r"[▓█▒░]{3,}\s*(\d{1,3})%",
+        r"(\d{1,3}(?:\.\d+)?)%/\d+(?:\.\d+)?[kKmM]\b", // pi
+    ]);
+    let number = |s: &String| s.parse::<f64>().ok();
+    let ctx = match (used.as_ref().and_then(number), left.as_ref().and_then(number)) {
+        (Some(used), _) => Some(used.round()),
+        (None, Some(left)) => Some(100.0 - left),
+        _ => None,
+    };
+    let model = first(&[
+        r"(?i)\b(Gemini(?: [\w.]+){1,3}) (?:· (?:low|medium|high)\b|\((?:Low|Medium|High)\))", // agy
+        r"\([\w.-]+\)\s+(\S+)\s+•",
+        r"\b((?:Opus|Sonnet|Haiku|Fable) \d+(?:\.\d+)?)\b",
+        r"\b(gpt-[\w.-]+)",
+    ]);
+    (model, ctx.map(|c| c.clamp(0.0, 100.0) as u32))
+}
+
+fn bar(pct: u32) -> String {
+    let full = (pct as f64 / 12.5).round() as usize;
+    format!("{}{} {pct}%", "━".repeat(full), "─".repeat(8 - full))
+}
+
+fn journey(minutes: f64) -> &'static str {
+    match minutes {
+        m if m >= 60.0 => "Into Mordor",
+        m if m >= 30.0 => "Into the Wild",
+        m if m >= 10.0 => "Far from home",
+        _ => "On the road",
+    }
+}
+
+fn update_agent(agent: &Value, member: &Value, pixels: bool) -> Result<(), String> {
+    let hero_name = text(&member["hero"]);
+    let Some(hero) = pool().into_iter().find(|h| h.name == hero_name) else { return Ok(()) };
+    let rare = member["rare"].as_bool().unwrap_or(false) && hero.rare.is_some();
+    let name = format!("{} {}", data::icon(hero, rare, pixels), if rare { hero.rare.as_deref().unwrap_or(hero_name) } else { hero_name });
+    let kind = text(&agent["agent"]);
+    let state = text(&agent["agent_status"]);
+    let minutes = now().saturating_sub(member["since"].as_u64().unwrap_or(0)) as f64 / 60_000.0;
+    let status = match state {
+        "working" => journey(minutes),
+        "idle" => "Resting",
+        "blocked" => "Awaits counsel",
+        "done" => "Returned",
+        _ => "Lost",
+    };
+    let pane = text(&agent["pane_id"]);
+    let (model, ctx) = parse_screen(&herdr::screen(pane)?);
+
+    // The program running the hero: omp, claude, codex, ...
+    let mut want = vec![("status", status.to_string()), ("app", kind.to_string())];
+    // Keep the last reading while the statusline is scrolled away or covered.
+    want.extend(model.map(|m| ("model", m)));
+    want.extend(ctx.map(|c| ("ctx", bar(c))));
+
+    let have = &agent["tokens"];
+    let mut args: Vec<String> = Vec::new();
+    let mut params = Map::new();
+    let mut tokens = Map::new();
+    // Another program took over the pane: its predecessor's readings are not its own.
+    if have["app"].as_str() != Some(kind) {
+        for key in ["model", "ctx"] {
+            if !have[key].is_null() && !want.iter().any(|(k, _)| *k == key) {
+                args.extend(["--clear-token".into(), key.into()]);
+                tokens.insert(key.into(), Value::Null);
+            }
+        }
+    }
+    for (key, value) in &want {
+        if have[*key].as_str() != Some(value) {
+            args.extend(["--token".into(), format!("{key}={value}")]);
+            tokens.insert((*key).into(), json!(value));
+        }
+    }
+    if text(&agent["display_agent"]) != name {
+        params.insert("agent".into(), json!(kind));
+        params.insert("display_agent".into(), json!(name));
+        args.extend(["--agent".into(), kind.into(), "--display-agent".into(), name]);
+    }
+    if !args.is_empty() {
+        let mut call = vec!["pane", "report-metadata", pane, "--source", "middle-earth"];
+        call.extend(args.iter().map(String::as_str));
+        params.insert("pane_id".into(), json!(pane));
+        params.insert("source".into(), json!("middle-earth"));
+        params.insert("tokens".into(), Value::Object(tokens));
+        herdr::report("pane.report_metadata", Value::Object(params), &call)?;
+    }
+    Ok(())
+}
+
+pub fn run() -> Result<(), String> {
+    let dir = data::dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let (agents, workspaces) = std::thread::scope(|s| {
+        let agents = s.spawn(herdr::agents);
+        let workspaces = herdr::workspaces();
+        (agents.join().expect("agent list"), workspaces)
+    });
+    let (agents, workspaces) = (agents?, workspaces?);
+    let (agents, workspaces) = (list(&agents["agents"]), list(&workspaces["workspaces"]));
+    let pixels = data::pixel_icons();
+
+    let state_file = dir.join("state.json");
+    let mut state = data::read_json(&state_file).filter(Value::is_object).unwrap_or_else(|| json!({}));
+    let mut members: Map<String, Value> = state["cast"].as_object().cloned().unwrap_or_default();
+    let alive: HashSet<&str> = agents.iter().map(|a| text(&a["terminal_id"])).collect();
+    members.retain(|id, _| alive.contains(id.as_str()));
+
+    for agent in agents {
+        let id = text(&agent["terminal_id"]).to_string();
+        if !members.get(&id).is_some_and(|m| pool().iter().any(|h| h.name == text(&m["hero"]))) {
+            let used: Vec<String> = members.values().map(|m| text(&m["hero"]).to_string()).collect();
+            members.insert(id.clone(), cast(&used));
+        }
+        let member = members.get_mut(&id).expect("just cast");
+        let status = text(&agent["agent_status"]);
+        if member["status"].as_str() != Some(status) {
+            member["status"] = json!(status);
+            member["since"] = json!(now());
+        }
+    }
+
+    let mut realms: Map<String, Value> = state["realms"].as_object().cloned().unwrap_or_default();
+    let mut realm_reports = Vec::new();
+    for ws in workspaces {
+        let id = text(&ws["workspace_id"]);
+        let next = realms.len() % data::realms().len();
+        let index = realms.entry(id.to_string()).or_insert(json!(next)).as_u64().unwrap_or(0) as usize;
+        let Some(realm) = data::realms().get(index) else { continue };
+        let label = format!("{} {}", data::icon(realm, false, pixels), realm.name);
+        if ws["tokens"]["realm"].as_str() != Some(&label) {
+            realm_reports.push((id, label));
+        }
+    }
+
+    // A pane can close between the listing and the report; the rest must still go through.
+    std::thread::scope(|s| {
+        let mut jobs = Vec::new();
+        for agent in agents {
+            let member = &members[text(&agent["terminal_id"])];
+            jobs.push(s.spawn(move || update_agent(agent, member, pixels)));
+        }
+        for (id, label) in &realm_reports {
+            jobs.push(s.spawn(move || {
+                let params = json!({ "workspace_id": id, "source": "middle-earth", "tokens": { "realm": label } });
+                herdr::report("workspace.report_metadata", params, &["workspace", "report-metadata", id, "--source", "middle-earth", "--token", &format!("realm={label}")])
+            }));
+        }
+        for job in jobs {
+            if let Ok(Err(error)) = job.join() {
+                eprintln!("{error}");
+            }
+        }
+    });
+    state["cast"] = Value::Object(members);
+    state["realms"] = Value::Object(realms);
+    write_json(&state_file, &state)?;
+
+    let usage_file = dir.join("usage.json");
+    let usage = data::read_json(&usage_file).unwrap_or_else(|| json!({ "at": 0, "text": "" }));
+    if now().saturating_sub(usage["at"].as_u64().unwrap_or(0)) > USAGE_EVERY_MS {
+        write_json(&usage_file, &json!({ "at": now(), "text": text(&usage["text"]) }))?;
+        refresh_in_background();
+    }
+
+    let count = |s: &str| agents.iter().filter(|a| text(&a["agent_status"]) == s).count();
+    let parts: Vec<String> = [("blocked", "awaiting counsel"), ("done", "returned"), ("working", "on the road"), ("idle", "resting")]
+        .iter()
+        .filter_map(|(status, label)| Some(count(status)).filter(|n| *n > 0).map(|n| format!("{n} {label}")))
+        .collect();
+    let road = if parts.is_empty() { "The road is quiet".into() } else { parts.join(" · ") };
+    let line: Vec<&str> = [road.as_str(), text(&usage["text"])].into_iter().filter(|s| !s.is_empty()).collect();
+    println!("{}", line.join("  |  "));
+    Ok(())
+}
+
+fn refresh_in_background() {
+    // Herdr waits for our output pipe to close; the child must not inherit it.
+    crate::console::keep_handles_private();
+    let Ok(exe) = std::env::current_exe() else { return };
+    let _ = Command::new(exe)
+        .args(["status", "--usage"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+}
+
+/// `menu status --usage`: asks `claude` how much of the plan is used.
+pub fn refresh_usage() -> Result<(), String> {
+    let out_file = data::dir().join("usage.out");
+    let file = std::fs::File::create(&out_file).map_err(|e| e.to_string())?;
+    let mut child = Command::new("claude")
+        .args(["-p", "/usage", "--safe-mode", "--no-session-persistence", "--output-format", "json"])
+        .stdin(Stdio::null())
+        .stdout(file)
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("claude: {e}"))?;
+    let started = Instant::now();
+    while child.try_wait().map_err(|e| e.to_string())?.is_none() {
+        if started.elapsed() > Duration::from_secs(60) {
+            let _ = child.kill();
+            return Err("claude tidak menjawab".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let reply = data::read_json(&out_file);
+    let _ = std::fs::remove_file(&out_file);
+    let result = reply.ok_or("jawaban claude tidak terbaca")?;
+    let report = text(&result["result"]);
+    let used = |label: &str| {
+        let line = report.split('\n').find(|l| l.starts_with(label))?;
+        Regex::new(r": (\d+)% used").expect("pattern").captures(line).map(|m| m[1].to_string())
+    };
+    let summary = match (used("Current session"), used("Current week (all models)")) {
+        (Some(session), Some(week)) => format!("Claude {session}% · 7d {week}%"),
+        _ => String::new(),
+    };
+    write_json(&data::dir().join("usage.json"), &json!({ "at": now(), "text": summary }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// PARSE_CASES points at [screen, model, ctx] triples produced by the TS parser.
+    #[test]
+    fn parses_screens_like_status_ts() {
+        let Ok(file) = std::env::var("PARSE_CASES") else { return };
+        let cases = data::read_json(Path::new(&file)).expect("cases");
+        for case in list(&cases) {
+            let (model, ctx) = parse_screen(text(&case[0]));
+            assert_eq!((model.as_deref(), ctx.map(u64::from)), (case[1].as_str(), case[2].as_u64()), "{}", case[0]);
+        }
+        println!("{} cases", list(&cases).len());
+    }
+}

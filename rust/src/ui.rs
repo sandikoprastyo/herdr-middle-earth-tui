@@ -1,6 +1,7 @@
 //! The clickable rail: folded it is a column of items; a click widens it into a panel.
 use crate::herdr::{self, layout_of, list, text};
-use crate::{console, worker};
+use crate::{console, data, music, wiki, worker};
+use serde_json::json;
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
@@ -12,6 +13,7 @@ const ITEMS: [(&str, &str); 11] = [
 ];
 const WORKER: usize = 7;
 const WIKI: usize = 8;
+const MUSIC: usize = 9;
 const FOLDED: usize = 16;
 const OPEN_SHARE: f64 = 0.45;
 const ACCENT: &str = "1;38;2;224;102;46";
@@ -23,7 +25,15 @@ const GOOD: &str = "38;2;143;160;90";
 #[derive(Clone)]
 enum Act {
     Jump(String),
-    Wiki,
+    /// Show a wiki page: entry key and whether it is the rare edition.
+    Wiki(&'static str, bool),
+    WikiBack,
+    WikiTab(&'static str, bool),
+    /// Change fields of music.json.
+    Set(serde_json::Value),
+    AddSong,
+    OpenSongs,
+    Film(&'static str),
 }
 
 #[derive(Clone, Default)]
@@ -40,6 +50,8 @@ fn line(text: impl Into<String>, style: &'static str) -> Line {
 enum Event {
     Input(String),
     Workers(Result<Vec<worker::Worker>, String>),
+    Present(Vec<String>),
+    Picked(Result<String, String>),
     Closed,
 }
 
@@ -48,6 +60,7 @@ enum Job {
     Resize(bool),
     FocusBack,
     FocusAgent(String),
+    OpenWiki(&'static str, bool),
     ExitIfAlone,
 }
 
@@ -120,12 +133,27 @@ fn resize(pane: &str, open: bool) -> Result<(), String> {
     Ok(())
 }
 
+fn open_wiki(pane: &str, key: &str, rare: bool) -> Result<(), String> {
+    let layout = layout_of(Some(pane))?;
+    let plugin = std::env::var("HERDR_PLUGIN_ID").unwrap_or_else(|_| "middle-earth".into());
+    let (which, edition) = (format!("HME_WIKI={key}"), format!("HME_RARE={}", u8::from(rare)));
+    let opened = herdr::api(&[
+        "plugin", "pane", "open", "--plugin", &plugin, "--entrypoint", "wiki", "--placement", "tab",
+        "--workspace", text(&layout["workspace_id"]), "--env", &which, "--env", &edition, "--focus",
+    ])?;
+    let entry = data::find(key).ok_or("halaman tidak ada")?;
+    let title = entry.rare.as_ref().filter(|_| rare).unwrap_or(&entry.name);
+    herdr::run(&["tab", "rename", text(&opened["plugin_pane"]["pane"]["tab_id"]), title]).map(drop)
+}
+
 fn work(pane: String, jobs: Receiver<Job>) {
     for job in jobs {
         let done = match job {
             Job::Resize(open) => resize(&pane, open),
             Job::FocusBack => herdr::run(&["pane", "focus", "--pane", &pane, "--direction", "left"]).map(drop),
             Job::FocusAgent(agent) => herdr::run(&["agent", "focus", &agent]).map(drop),
+            // Each page opens as its own tab next to the terminals.
+            Job::OpenWiki(key, rare) => open_wiki(&pane, key, rare),
             // A rail left alone in its tab has nothing to sit beside.
             Job::ExitIfAlone => layout_of(Some(&pane)).map(|layout| {
                 if list(&layout["panes"]).len() < 2 {
@@ -146,19 +174,96 @@ struct Ui {
     rows: HashMap<usize, Act>,
     workers: Option<Result<Vec<worker::Worker>, String>>,
     size: (usize, usize),
+    page: Option<(&'static str, bool)>,
+    present: Vec<String>,
+    music_error: Option<String>,
     jobs: Sender<Job>,
     events: Sender<Event>,
 }
 
 impl Ui {
     fn load(&self) {
-        if self.active != Some(WORKER) {
-            return;
-        }
         let events = self.events.clone();
-        thread::spawn(move || {
-            let _ = events.send(Event::Workers(worker::load()));
-        });
+        match self.active {
+            Some(WORKER) => drop(thread::spawn(move || {
+                let _ = events.send(Event::Workers(worker::load()));
+            })),
+            Some(WIKI) => drop(thread::spawn(move || {
+                if let Ok(reply) = herdr::agents() {
+                    let names = list(&reply["agents"]).iter().filter_map(|a| a["display_agent"].as_str()).map(String::from);
+                    let _ = events.send(Event::Present(names.collect()));
+                }
+            })),
+            _ => {}
+        }
+    }
+
+    fn wiki_lines(&self, width: usize) -> Vec<Line> {
+        let pixels = data::pixel_icons();
+        let button = |label: &str, act, style| Line { text: format!("[ {label} ]"), style, act: Some(act) };
+        if let Some((key, rare)) = self.page {
+            let mut out = vec![button("‹ Semua", Act::WikiBack, DIM), button("Buka di tab", Act::WikiTab(key, rare), DIM)];
+            out.extend(wiki::page(key, rare, width, pixels).into_iter().map(|text| line(text, "0")));
+            return out;
+        }
+        let link = |entry: &'static data::Entry, label: String, rare, style| Line { text: label, style, act: Some(Act::Wiki(&entry.key, rare)) };
+        let mut out = Vec::new();
+        let present: Vec<_> = self.present.iter().filter_map(|label| Some((label, data::hero_named(label)?))).collect();
+        if !present.is_empty() {
+            out.push(line("AGENT KAMU", ACCENT));
+            for (label, hero) in present {
+                let rare = hero.rare.as_ref().is_some_and(|r| label.ends_with(r.as_str()));
+                out.push(link(hero, clip(label, width), rare, "1"));
+            }
+            out.push(Line::default());
+        }
+        out.push(line("TOKOH", ACCENT));
+        for hero in data::heroes() {
+            out.push(link(hero, clip(&format!("{} {}", data::icon(hero, false, pixels), hero.name), width), false, "0"));
+        }
+        out.push(Line::default());
+        out.push(line("TEMPAT (nama space)", ACCENT));
+        for realm in data::realms() {
+            out.push(link(realm, clip(&format!("{} {}", data::icon(realm, false, pixels), realm.name), width), false, "0"));
+        }
+        out
+    }
+
+    fn music_lines(&self, width: usize) -> Vec<Line> {
+        let state = music::state();
+        let button = |label: String, act, style| Line { text: format!("[ {label} ]"), style, act: Some(act) };
+        let volume = |step: i64| Act::Set(json!({ "volume": (state.volume + step).clamp(0, 100) }));
+        let narrow = width.saturating_sub(4);
+        let mut out = vec![
+            button(if state.on { "■ Stop" } else { "▶ Putar" }.into(), Act::Set(json!({ "on": !state.on })), if state.on { WARN } else { GOOD }),
+            Line::default(),
+            line("LAGU", ACCENT),
+        ];
+        for (file, name) in music::tracks() {
+            let picked = file == state.track;
+            let label = clip(&format!("{} {name}", if picked { "●" } else { "○" }), narrow);
+            out.push(button(label, Act::Set(json!({ "on": true, "track": file })), if picked { GOOD } else { DIM }));
+        }
+        out.extend([
+            Line::default(),
+            line(format!("VOLUME {}%", state.volume), ACCENT),
+            button("− Pelankan".into(), volume(-10), DIM),
+            button("+ Keraskan".into(), volume(10), DIM),
+            Line::default(),
+            button("+ Tambah lagu sendiri".into(), Act::AddSong, ACCENT),
+            button("Buka folder lagu".into(), Act::OpenSongs, DIM),
+            Line::default(),
+            line("LAGU FILM (browser)", ACCENT),
+        ]);
+        out.extend(wrap("Video resmi di YouTube. Musik di sini dimatikan; hentikan lagunya dari browser.", width).into_iter().map(|t| line(t, DIM)));
+        for (title, id) in music::film() {
+            out.push(button(clip(&format!("↗ {title}"), narrow), Act::Film(id), DIM));
+        }
+        if let Some(error) = &self.music_error {
+            out.push(Line::default());
+            out.extend(wrap(error, width).into_iter().map(|t| line(t, BAD)));
+        }
+        out
     }
 
     fn worker_lines(&self, width: usize) -> Vec<Line> {
@@ -181,8 +286,9 @@ impl Ui {
             out.push(jump(format!("  {} · {}", w.state, w.space), DIM));
             out.push(jump(format!("  {}", w.info), DIM));
             out.push(jump(format!("  {}", w.title), DIM));
-            if worker::is_hero(&w.name) {
-                out.push(Line { text: "  ❖ Siapa dia?".into(), style: DIM, act: Some(Act::Wiki) });
+            if let Some(hero) = data::hero_named(&w.name) {
+                let rare = hero.rare.as_ref().is_some_and(|r| w.name.ends_with(r.as_str()));
+                out.push(Line { text: "  ❖ Siapa dia?".into(), style: DIM, act: Some(Act::Wiki(&hero.key, rare)) });
             }
             out.push(Line::default());
         }
@@ -190,7 +296,12 @@ impl Ui {
     }
 
     fn panel(&mut self, active: usize, width: usize, height: usize) -> Vec<Line> {
-        let body = if active == WORKER { self.worker_lines(width) } else { vec![line("Belum terhubung.", DIM)] };
+        let body = match active {
+            WORKER => self.worker_lines(width),
+            WIKI => self.wiki_lines(width),
+            MUSIC => self.music_lines(width),
+            _ => vec![line("Belum terhubung.", DIM)],
+        };
         let mut out = vec![Line::default(), line(ITEMS[active].1, ACCENT), Line::default()];
         let visible = height.saturating_sub(out.len());
         self.scroll = self.scroll.min(body.len().saturating_sub(visible));
@@ -236,6 +347,9 @@ impl Ui {
         self.active = item;
         self.scroll = 0;
         self.workers = None;
+        self.page = None;
+        self.present.clear();
+        self.music_error = None;
         self.draw();
         self.load();
         let _ = self.jobs.send(Job::Resize(item.is_some()));
@@ -252,7 +366,46 @@ impl Ui {
                     self.draw();
                     return;
                 }
-                Some(Act::Wiki) => self.open(Some(WIKI)),
+                Some(Act::Wiki(key, rare)) => {
+                    if self.active != Some(WIKI) {
+                        self.open(Some(WIKI));
+                    }
+                    self.page = Some((key, rare));
+                    self.scroll = 0;
+                    self.draw();
+                }
+                Some(Act::WikiBack) => {
+                    self.page = None;
+                    self.scroll = 0;
+                    self.draw();
+                }
+                Some(Act::WikiTab(key, rare)) => {
+                    self.active = None;
+                    let _ = self.jobs.send(Job::Resize(false));
+                    let _ = self.jobs.send(Job::OpenWiki(key, rare));
+                    self.draw();
+                    return;
+                }
+                Some(Act::Set(patch)) => {
+                    music::set(patch);
+                    self.draw();
+                }
+                Some(Act::AddSong) => {
+                    let events = self.events.clone();
+                    thread::spawn(move || {
+                        let _ = events.send(Event::Picked(music::pick_song()));
+                    });
+                    self.draw();
+                }
+                Some(Act::OpenSongs) => {
+                    music::open_folder();
+                    self.draw();
+                }
+                Some(Act::Film(id)) => {
+                    music::set(json!({ "on": false }));
+                    music::browse(&format!("https://www.youtube.com/watch?v={id}"));
+                    self.draw();
+                }
                 None => self.draw(),
             }
         } else if x != FOLDED && y >= 2 && (y - 2) % self.step == 0 && (y - 2) / self.step < ITEMS.len() {
@@ -299,9 +452,10 @@ pub fn run() {
     });
 
     let size = console::size().unwrap_or((FOLDED, 24));
-    let mut ui = Ui { active: None, scroll: 0, step: 2, rows: HashMap::new(), workers: None, size, jobs, events };
+    let mut ui = Ui { active: None, scroll: 0, step: 2, rows: HashMap::new(), workers: None, size, page: None, present: Vec::new(), music_error: None, jobs, events };
     ui.draw();
     let _ = ui.jobs.send(Job::Resize(false));
+    music::start(); // resume after a reboot if it was left on
 
     let (mut refresh, mut alone) = (Instant::now(), Instant::now());
     let mut settle: Option<Instant> = None;
@@ -310,6 +464,21 @@ pub fn run() {
             Ok(Event::Input(chunk)) => ui.input(&chunk),
             Ok(Event::Workers(workers)) => {
                 ui.workers = Some(workers);
+                ui.draw();
+            }
+            Ok(Event::Present(names)) => {
+                ui.present = names;
+                ui.draw();
+            }
+            Ok(Event::Picked(picked)) => {
+                ui.music_error = None;
+                match picked.and_then(|source| if source.is_empty() { Ok(None) } else { music::add(&source).map(Some) }) {
+                    Ok(Some(file)) => {
+                        music::set(json!({ "on": true, "track": file }));
+                    }
+                    Ok(None) => {}
+                    Err(error) => ui.music_error = Some(error),
+                }
                 ui.draw();
             }
             Ok(Event::Closed) => return,
@@ -327,7 +496,9 @@ pub fn run() {
         }
         if refresh.elapsed() >= Duration::from_secs(3) {
             refresh = Instant::now();
-            ui.load();
+            if ui.active == Some(WORKER) {
+                ui.load();
+            }
             ui.draw();
         }
         if alone.elapsed() >= Duration::from_secs(5) {

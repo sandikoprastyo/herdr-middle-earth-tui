@@ -4,18 +4,16 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import * as config from "./config.ts";
+import songs from "./songs.json" with { type: "json" };
 
 const DIR = path.join(config.DATA, "music");
 const STATE = path.join(config.DATA, "music.json");
 const TYPES = ["mp3", "wav", "m4a", "wma"];
-const BUILT_IN: Record<string, string> = { "santai.wav": "Santai", "epik.wav": "Epik", "sedih.wav": "Sedih",
-  "desa.wav": "Desa Hobbit", "pacuan.wav": "Pacuan Kuda", "tambang.wav": "Tambang Gelap" };
+const BUILT_IN: Record<string, string> = Object.fromEntries(songs.builtIn);
 
 // The film's best-known songs are copyrighted: they are only opened from a licensed source, in the browser.
 // Ids of the uploads by the artists' own channels; a watch page starts playing by itself.
-const FILM: [title: string, id: string][] = [["Concerning Hobbits", "CL_3mlOPnGI"], ["The Riders of Rohan", "ZNx5uPWbBIc"],
-  ["Khazad-dum", "f44xDz2tW_I"], ["The Breaking of the Fellowship", "fowHzOH9rqk"],
-  ["May It Be - Enya", "nt3Ggo1CE3g"], ["Into the West - Annie Lennox", "HvF31-2bVNE"]];
+const FILM = songs.film as [title: string, id: string][];
 const filmUrl = (id: string) => `https://www.youtube.com/watch?v=${id}`;
 
 const RATE = 22050;
