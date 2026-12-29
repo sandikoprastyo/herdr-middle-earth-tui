@@ -417,13 +417,14 @@ function ui() {
     const out = [];
     const present = (data.Wiki ?? []).map((label) => ({ label, hero: lore.heroNamed(label) })).filter((a) => a.hero);
     if (present.length) {
-      out.push(line("AGENT KAMU", ACCENT), gap);
-      for (const { label, hero } of present) out.push(wikiLink(hero, clip(label, width), label.endsWith(hero.rare), "1"), gap);
+      out.push(line("AGENT KAMU", ACCENT));
+      for (const { label, hero } of present) out.push(wikiLink(hero, clip(label, width), label.endsWith(hero.rare), "1"));
+      out.push(gap);
     }
-    out.push(line("TOKOH", ACCENT), gap);
-    for (const hero of lore.HEROES) out.push(wikiLink(hero, clip(`${icon(hero)} ${hero.name}`, width)), gap);
-    out.push(line("TEMPAT (nama space)", ACCENT), gap);
-    for (const realm of lore.REALMS) out.push(wikiLink(realm, clip(`${icon(realm)} ${realm.name}`, width)), gap);
+    out.push(line("TOKOH", ACCENT));
+    for (const hero of lore.HEROES) out.push(wikiLink(hero, clip(`${icon(hero)} ${hero.name}`, width)));
+    out.push(gap, line("TEMPAT (nama space)", ACCENT));
+    for (const realm of lore.REALMS) out.push(wikiLink(realm, clip(`${icon(realm)} ${realm.name}`, width)));
     return out;
   }
 

@@ -10,8 +10,12 @@ const FAMILY = "Middle-earth Icons";
 const GRID = 16;
 const UNITS = 2048;
 const ADVANCE = 1200; // one Cascadia Mono cell
-const PIXEL = 150; // 16 pixels fill two cells
-const BOTTOM = -470;
+// The line box, and an icon drawn a little smaller inside it so rows don't touch.
+const LINE_TOP = 1930;
+const LINE_BOTTOM = -470;
+const PIXEL = 132; // 16 pixels, narrower than two cells
+const BOTTOM = (LINE_TOP + LINE_BOTTOM) / 2 - (GRID / 2) * PIXEL;
+const MARGIN = ADVANCE - (GRID / 2) * PIXEL; // outer side of each half
 
 // The top square of the drawing, around its head: the part that tells characters apart.
 function crop(pixels) {
@@ -29,10 +33,10 @@ const u32 = (...values) => bytes(values.length * 4, (b) => values.forEach((v, i)
 const pad = (b) => (b.length % 4 ? Buffer.concat([b, Buffer.alloc(4 - (b.length % 4))]) : b);
 
 // Rectangles [x, y, width] in grid pixels, one per horizontal run, as clockwise contours.
-function outline(rects) {
+function outline(rects, shift) {
   if (!rects.length) return Buffer.alloc(0);
   const points = rects.flatMap(([x, y, width]) => {
-    const [x0, x1] = [x * PIXEL, (x + width) * PIXEL];
+    const [x0, x1] = [shift + x * PIXEL, shift + (x + width) * PIXEL];
     const [y0, y1] = [BOTTOM + (GRID - 1 - y) * PIXEL, BOTTOM + (GRID - y) * PIXEL];
     return [[x0, y0], [x0, y1], [x1, y1], [x1, y0]];
   });
@@ -71,25 +75,26 @@ function build() {
     const square = crop(sprite(name));
     for (const side of [0, 1]) {
       const half = square.map((row) => row.slice((side * GRID) / 2, ((side + 1) * GRID) / 2));
-      const id = glyphs.push(outline(runs(half, Boolean))) - 1;
+      const shift = side ? 0 : MARGIN;
+      const id = glyphs.push(outline(runs(half, Boolean), shift)) - 1;
       mapped.push([point + side, id]);
-      halves.push({ id, half });
+      halves.push({ id, half, shift });
     }
   }
   // Colour layers come after the mapped glyphs: one glyph per colour per half.
   const bases = [];
   const layers = [];
-  for (const { id, half } of halves) {
+  for (const { id, half, shift } of halves) {
     const used = [...new Set(half.flat().filter(Boolean))];
     if (!used.length) continue;
     bases.push([id, layers.length, used.length]);
-    for (const color of used) layers.push([glyphs.push(outline(runs(half, (c) => c === color))) - 1, colorId(color)]);
+    for (const color of used) layers.push([glyphs.push(outline(runs(half, (c) => c === color), shift)) - 1, colorId(color)]);
   }
 
   const offsets = [0];
   for (const g of glyphs) offsets.push(offsets.at(-1) + g.length);
   const points = glyphs.map((g) => (g.length ? g.readInt16BE(0) * 4 : 0));
-  const top = BOTTOM + GRID * PIXEL;
+  const [top, bottom] = [LINE_TOP, LINE_BOTTOM];
 
   // cmap format 4: one segment per run of consecutive code points and glyph ids, then the end marker.
   const segments = [];
@@ -119,7 +124,7 @@ function build() {
   const os2 = Buffer.concat([
     u16(4, ADVANCE, 400, 5, 0, 650, 600, 0, 75, 650, 600, 0, 350, 50, 260, 0),
     Buffer.alloc(10), u32(0, 0x10000000, 0, 0), Buffer.from("MEAR"),
-    u16(0x40, mapped[0][0], mapped.at(-1)[0], top, BOTTOM, 0, top, -BOTTOM), u32(1, 0),
+    u16(0x40, mapped[0][0], mapped.at(-1)[0], top, bottom, 0, top, -bottom), u32(1, 0),
     u16(1062, 1434, 0, 32, 1),
   ]);
 
@@ -137,9 +142,9 @@ function build() {
     glyf: Buffer.concat(glyphs),
     head: Buffer.concat([
       u32(0x00010000, 0x00010000, 0, 0x5f0f3cf5), u16(0x000b, UNITS), u32(0, 0, 0, 0),
-      u16(0, BOTTOM, ADVANCE, top, 0, 8, 2, 1, 0),
+      u16(0, bottom, ADVANCE, top, 0, 8, 2, 1, 0),
     ]),
-    hhea: Buffer.concat([u32(0x00010000), u16(top, BOTTOM, 0, ADVANCE, 0, 0, ADVANCE, 1, 0, 0, 0, 0, 0, 0, 0, glyphs.length)]),
+    hhea: Buffer.concat([u32(0x00010000), u16(top, bottom, 0, ADVANCE, 0, 0, ADVANCE, 1, 0, 0, 0, 0, 0, 0, 0, glyphs.length)]),
     hmtx: Buffer.concat(glyphs.map((g) => u16(ADVANCE, g.length ? g.readInt16BE(2) : 0))),
     loca: u32(...offsets),
     maxp: Buffer.concat([u32(0x00010000), u16(glyphs.length, Math.max(...points), Math.max(...points) / 4, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0)]),
