@@ -1,0 +1,9 @@
+config.json
+.env
+*.env
+inbox/
+files/
+review/
+state.json
+usage.json
+node_modules/

@@ -1,0 +1,608 @@
+// Clickable menu rail on the right of a tab. Clicking an item widens the rail into
+// a panel; clicking it again folds it.
+"use strict";
+const { execFile, spawn } = require("node:child_process");
+const { promisify } = require("node:util");
+const fs = require("node:fs");
+const config = require("./config");
+const notes = require("./gandalf");
+const forge = require("./forge");
+const { tracker, board } = require("./tracker");
+const summary = require("./summary");
+const changes = require("./changes");
+const settings = require("./settings");
+const path = require("node:path");
+
+const run = promisify(execFile);
+const HERDR = process.env.HERDR_BIN_PATH || "herdr";
+const herdr = async (...args) => (await run(HERDR, args, { windowsHide: true, encoding: "utf8" })).stdout;
+const api = async (...args) => JSON.parse(await herdr(...args)).result;
+
+const LABEL = "menu";
+const ITEMS = [["◈", "Inbox"], ["⑂", "PR"], ["◎", "Issue"], ["▦", "Kanban"], ["▥", "Ringkasan"], ["▤", "Files"], ["±", "Changes"], ["☻", "Worker"], ["⚙", "Setting"]];
+const FOLDED = 16;
+const OPEN_SHARE = 0.45;
+const ESC = "\x1b[";
+const paint = (code, text) => `${ESC}${code}m${text}${ESC}0m`;
+const ACCENT = "1;38;2;224;102;46";
+const DIM = "38;2;160;142;118";
+const WARN = "38;2;224;166;64";
+const BAD = "38;2;217;80;46";
+const GOOD = "38;2;143;160;90";
+const STATE = { working: ["●", WARN], blocked: ["!", BAD], done: ["✓", GOOD] };
+
+const layoutOf = async (pane) => (await api("pane", "layout", ...(pane ? ["--pane", pane] : ["--current"]))).layout;
+
+async function rails(tabId) {
+  const { panes } = await api("pane", "list");
+  return panes.filter((p) => p.tab_id === tabId && p.label === LABEL);
+}
+
+async function openRail() {
+  const layout = await layoutOf(process.env.HERDR_PANE_ID);
+  if ((await rails(layout.tab_id)).length) return;
+  const right = layout.panes.reduce((a, b) => {
+    const [ea, eb] = [a.rect.x + a.rect.width, b.rect.x + b.rect.width];
+    return eb > ea || (eb === ea && b.rect.height > a.rect.height) ? b : a;
+  });
+  const opened = await api("plugin", "pane", "open", "--plugin", "middle-earth", "--entrypoint", "rail",
+    "--placement", "split", "--direction", "right", "--target-pane", right.pane_id, "--no-focus");
+  await herdr("pane", "rename", opened.plugin_pane.pane.pane_id, LABEL);
+}
+
+async function toggle() {
+  const { tab_id } = await layoutOf(process.env.HERDR_PANE_ID);
+  const open = await rails(tab_id);
+  if (open.length) for (const p of open) await herdr("pane", "close", p.pane_id);
+  else await openRail();
+}
+
+// Word wrap by code points; keeps the note's own line breaks.
+function wrap(text, width) {
+  const out = [];
+  for (const raw of String(text).replace(/[\x00-\x09\x0b-\x1f\x7f]/g, " ").split("\n")) {
+    let line = [];
+    for (const word of raw.split(" ")) {
+      const chars = [...word];
+      if (line.length && line.length + 1 + chars.length > width) {
+        out.push(line.join(""));
+        line = [];
+      }
+      if (line.length) line.push(" ");
+      line.push(...chars);
+      while (line.length > width) out.push(line.splice(0, width).join(""));
+    }
+    out.push(line.join(""));
+  }
+  return out;
+}
+
+const clip = (text, width) => {
+  const chars = [...String(text ?? "").replace(/[\x00-\x1f\x7f]/g, " ")];
+  return chars.length > width ? `${chars.slice(0, Math.max(0, width - 1)).join("")}…` : chars.join("");
+};
+
+function ui() {
+  const self = process.env.HERDR_PANE_ID;
+  let active = null;
+  let queue = Promise.resolve();
+  let scroll = 0;
+  let rows = new Map();
+  let input = null; // { label, text, submit }
+  let openNote = null; // file path of the note being read
+  let deleting = false; // the open note awaits delete confirmation
+  let fileError = null;
+  let openDiff = null; // { name, file, lines } of the file being read in Changes
+  let vpn = null; // { confirm } or { message }
+  let data = {}; // per-view fetched data
+  let inbox = notes.list();
+
+  const later = (job) => { queue = queue.then(job).catch((error) => console.error(error.message)); };
+  const view = () => (active === null ? null : ITEMS[active][1]);
+
+  // Each panel line is { text, style, act }; act runs on click.
+  const line = (text, style, act) => ({ text, style, act });
+  const button = (label, act, style = ACCENT) => line(`[ ${label} ]`, style, act);
+  const gap = line("");
+
+  const edit = (file) => config.launch(config.editor(), [file]);
+
+  function connectVpn() {
+    const { vpnScript } = config.load();
+    // Start-Process -Verb RunAs raises the Windows admin prompt, a second confirmation.
+    const args = `-NoExit -NoProfile -ExecutionPolicy Bypass -File "${vpnScript.replaceAll("'", "''")}"`;
+    vpn = { message: "Menunggu izin Administrator…" };
+    execFile("powershell", ["-NoProfile", "-Command", `Start-Process powershell -Verb RunAs -ArgumentList '${args}'`], { windowsHide: true }, (error) => {
+      vpn = { message: error ? "Dibatalkan atau gagal dibuka." : "Skrip jalan di jendela baru. Setelah selesai, buka ulang menunya." };
+      draw();
+    });
+  }
+
+  function vpnLines(width) {
+    const { vpnScript } = config.load();
+    if (!vpnScript) return [];
+    if (vpn?.message) return [gap, ...wrap(vpn.message, width).map((t) => line(t, WARN)), button("Tutup", () => { vpn = null; })];
+    if (vpn?.confirm) {
+      return [gap, ...wrap(`Jalankan sebagai Administrator, di jendela baru:\n${vpnScript}`, width).map((t) => line(t, WARN)),
+        button("Ya, jalankan", connectVpn), button("Batal", () => { vpn = null; }, DIM)];
+    }
+    return [gap, button("Sambungkan VPN kantor", () => { vpn = { confirm: true }; })];
+  }
+
+  function startInput(label, submit, text = "") {
+    input = { label, text, submit };
+    scroll = Infinity;
+  }
+
+  function inboxLines(width) {
+    if (openNote) return noteLines(width);
+    const out = [
+      button("+ Note baru", () => startInput("Note baru", (text) => { openNote = notes.create(text); notes.ask(openNote); })),
+      button("+ Tulis panjang di editor", () => {
+        const file = notes.create("");
+        openNote = file;
+        edit(file);
+      }),
+      gap,
+    ];
+    if (input) return out;
+    return [...out, ...noteList(width, inbox.filter((n) => !n.attachments.length), "Belum ada note.")];
+  }
+
+  function noteList(width, found, empty) {
+    const out = found.length ? [] : [line(empty, DIM)];
+    for (const note of found) {
+      const open = () => { openNote = note.file; scroll = 0; deleting = false; };
+      const [mark, style, status] = note.pending ? ["…", WARN, "Gandalf sedang mikir"]
+        : note.error ? ["!", BAD, "gagal, buka untuk coba lagi"]
+        : note.unread ? ["●", ACCENT, "jawaban baru"]
+        : note.answers ? ["✓", DIM, "sudah dijawab"] : ["○", DIM, "belum dikirim"];
+      out.push(line(clip(`${mark} ${note.title}`, width), note.unread ? "1" : "0", open), line(clip(`  ${status}`, width), style, open), gap);
+    }
+    return out;
+  }
+
+  function attach(source) {
+    try {
+      openNote = notes.addFile(source);
+      notes.ask(openNote);
+      fileError = null;
+      scroll = 0;
+    } catch (error) {
+      fileError = error.message;
+    }
+    inbox = notes.list();
+  }
+
+  function pickFile() {
+    const types = notes.TYPES.map((t) => `*.${t}`).join(";");
+    config.pick({ title: "Pilih file buat Gandalf", filter: `Dokumen dan gambar|${types}` })
+      .then((source) => { if (source) attach(source); }, (error) => { fileError = error.message; })
+      .then(draw);
+  }
+
+  function fileLines(width) {
+    if (openNote) return noteLines(width);
+    const out = [button("+ Pilih file", pickFile), button("+ Tarik file ke sini", () => startInput("Tarik file ke pane ini, lalu Enter", attach)), gap];
+    if (fileError) out.push(...wrap(fileError, width).map((t) => line(t, BAD)), gap);
+    if (input) return out;
+    out.push(...wrap("Isi file dikirim ke model. Jangan unggah data rahasia atau kredensial.", width).map((t) => line(t, DIM)), gap);
+    return [...out, ...noteList(width, inbox.filter((n) => n.attachments.length), "Belum ada file.")];
+  }
+
+  function noteLines(width) {
+    let note;
+    try { note = notes.parse(openNote); } catch { openNote = null; return VIEWS[view()](width); }
+    if (note.unread) notes.markRead(note);
+    const out = [button("‹ Semua", () => { openNote = null; scroll = 0; deleting = false; }, DIM), gap];
+    let wantsVpn = false;
+    for (const turn of note.turns) {
+      const gandalf = turn.who === "Gandalf";
+      wantsVpn = gandalf && turn.text.includes("[[VPN]]");
+      out.push(line(gandalf ? "🧙 Gandalf" : "Lu", gandalf ? ACCENT : GOOD));
+      out.push(...wrap(turn.text.replaceAll("[[VPN]]", "").trim(), width).map((t) => line(t, "0")), gap);
+    }
+    if (note.pending) return [...out, line("Gandalf sedang mikir…", WARN)];
+    if (note.error) out.push(...wrap(note.error, width).map((t) => line(t, BAD)));
+    if (note.turns.at(-1)?.who === "Lu" && note.turns.at(-1).text) out.push(button("Kirim ke Gandalf", () => notes.ask(note.file)));
+    if (!input) {
+      const last = note.turns.findLast((t) => t.who === "Gandalf");
+      if (last) {
+        out.push(button("Salin jawaban", () => config.copy(last.text.replaceAll("[[VPN]]", "").trim())));
+      }
+      out.push(button("Balas", () => startInput("Balasan", (text) => { notes.append(note.file, "Lu", text); notes.ask(note.file); })));
+      const mine = note.turns.findLast((t) => t.who === "Lu");
+      // The attachment line stays put; only what I typed is editable.
+      const attached = mine?.text.split("\n").filter((l) => l.startsWith("File: ")) ?? [];
+      const typed = mine?.text.split("\n").filter((l) => !l.startsWith("File: ")).join("\n").trim() ?? "";
+      if (typed) {
+        out.push(button("Edit pesan gua", () => startInput("Edit pesan (Gandalf jawab ulang)", (text) => {
+          notes.rewrite(note.file, [...attached, text].join("\n"));
+          notes.ask(note.file);
+        }, typed)));
+      }
+      out.push(button("Buka di editor", () => edit(note.file), DIM));
+      if (deleting) {
+        out.push(line("Hapus note ini?", BAD), button("Ya, hapus", () => {
+          notes.remove(note);
+          openNote = null;
+          deleting = false;
+          inbox = notes.list();
+        }, BAD), button("Batal", () => { deleting = false; }, DIM));
+      } else out.push(button("Hapus", () => { deleting = true; scroll = Infinity; }, BAD));
+    }
+    if (wantsVpn) out.push(...vpnLines(width));
+    return out;
+  }
+
+  function item(entry, width, head) {
+    const open = () => config.browse(entry.url);
+    return [line(clip(head, width), "0", open), line(clip(`  ${entry.title}`, width), DIM, open)];
+  }
+
+  // Only the forge can be behind a VPN, so only its failures offer the button.
+  function boardLines(name, width) {
+    const loaded = data[name];
+    if (!loaded) return [line("Memuat…", DIM)];
+    if (loaded.error) {
+      return [...wrap(loaded.error, width).map((t) => line(t, BAD)), ...(loaded.offline ? vpnLines(width) : []), gap,
+        ...(loaded.setup ? [button("Buka Setting", () => show("Setting"))] : []), button("Muat ulang", () => load(name), DIM)];
+    }
+    const out = [];
+    for (const [title, entries, head] of loaded.sections) {
+      out.push(line(`${title} (${entries.length})`, ACCENT));
+      if (!entries.length) out.push(line("  kosong", DIM));
+      for (const entry of entries) out.push(...item(entry, width, head(entry)));
+      out.push(gap);
+    }
+    if (!loaded.sections.length) out.push(line(loaded.empty ?? "Tidak ada yang di-assign ke lu.", DIM), gap);
+    return [...out, button("Muat ulang", () => load(name), DIM)];
+  }
+
+  // Jump to another menu item, as if it had been clicked.
+  function show(name) {
+    active = ITEMS.findIndex(([, n]) => n === name);
+    scroll = 0;
+    input = openNote = openDiff = vpn = null;
+    deleting = false;
+    data = {};
+    setting.reset();
+    load(name);
+  }
+
+  function makeDaily() {
+    const date = new Date().toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric" });
+    const file = notes.create(`Buat daily ${date}`);
+    notes.ask(file, path.join(__dirname, "summary.js"));
+    show("Inbox");
+    openNote = file;
+    inbox = notes.list();
+  }
+
+  function summaryLines(width) {
+    const loaded = data.Ringkasan;
+    if (!loaded) return [line("Mengumpulkan data…", DIM)];
+    if (loaded.error) return wrap(loaded.error, width).map((t) => line(t, BAD));
+    const { todos, created, tasks, work, workers, usage, pull } = loaded;
+    const row = (text, target, style = "0") => line(clip(`  ${text}`, width), style, target && (() => show(target)));
+    const failed = (source) => wrap(source.error, width - 2).map((t) => line(`  ${t}`, BAD));
+    const count = (s) => workers.filter((a) => a.agent_status === s).length;
+    const unread = inbox.filter((n) => n.unread && !n.attachments.length).length;
+    const reviews = todos.value?.filter((t) => t.kind === "review_requested").length;
+    const out = [line("PERLU LU", ACCENT)];
+    if (todos.error) out.push(...failed(todos));
+    else if (todos.value) out.push(row(`${reviews} review ${pull} nunggu`, "PR", reviews ? WARN : DIM));
+    out.push(row(`${unread} jawaban Gandalf belum dibaca`, "Inbox", unread ? WARN : DIM));
+    out.push(row(`${count("blocked")} agent butuh input`, "Worker", count("blocked") ? BAD : DIM), gap);
+
+    if (tasks.error) out.push(line("TASK", ACCENT), ...failed(tasks), gap);
+    else if (tasks.value) {
+      out.push(line(`TASK (${tasks.value.source})`, ACCENT));
+      for (const [status, total] of tasks.value.statuses) out.push(row(`${total} ${status}`, "Kanban"));
+      if (tasks.value.dueSoon !== undefined) out.push(row(`${tasks.value.dueSoon} jatuh tempo ≤7 hari`, "Kanban", tasks.value.dueSoon ? WARN : DIM));
+      out.push(gap);
+    }
+
+    out.push(line("HARI INI", ACCENT));
+    if (work.error) out.push(...failed(work));
+    else {
+      const committed = work.value.filter((r) => r.commits.length);
+      out.push(row(`${committed.reduce((n, r) => n + r.commits.length, 0)} commit di ${committed.length} repo`));
+      for (const r of committed) out.push(row(`  ${r.name}: ${r.commits.length}`, null, DIM));
+    }
+    if (tasks.value?.doneToday !== undefined) out.push(row(`${tasks.value.doneToday} task selesai`));
+    if (created.value) out.push(row(`${created.value.length} ${pull} dibuat`));
+
+    out.push(gap, line("WORKER", ACCENT), row(`${count("working")} bekerja · ${count("idle") + count("done")} santai`, "Worker"));
+    if (usage) out.push(row(usage, null, DIM));
+    return [...out, gap, button("Buat daily", makeDaily), button("Muat ulang", () => load("Ringkasan"), DIM)];
+  }
+
+  function reviewRepo(repo) {
+    const file = notes.create(`Review ${repo.name} (${repo.branch})\nRepo: ${repo.repo}`);
+    notes.ask(file, path.join(__dirname, "changes.js"));
+    show("Inbox");
+    openNote = file;
+    inbox = notes.list();
+  }
+
+  function diffLines(width) {
+    const out = [button("‹ Semua perubahan", () => { openDiff = null; scroll = 0; }, DIM), gap,
+      line(clip(openDiff.name, width), ACCENT), ...wrap(openDiff.file, width).map((t) => line(t, "1")), gap];
+    if (!openDiff.lines) return [...out, line("Memuat diff…", DIM)];
+    for (const text of openDiff.lines) {
+      const style = text.startsWith("+") && !text.startsWith("+++") ? GOOD : text.startsWith("-") && !text.startsWith("---") ? BAD : text.startsWith("@@") ? WARN : DIM;
+      out.push(line(clip(text.replaceAll("\t", "  "), width), style));
+    }
+    return out;
+  }
+
+  function changeLines(width) {
+    if (openDiff) return diffLines(width);
+    const repos = data.Changes;
+    if (!repos) return [line("Memuat dari git…", DIM)];
+    if (repos.error) return wrap(repos.error, width).map((t) => line(t, BAD));
+    const out = [];
+    const clean = [];
+    for (const repo of repos) {
+      if (repo.error) {
+        out.push(line(clip(repo.name, width), ACCENT), ...wrap(repo.error, width).map((t) => line(t, BAD)), gap);
+        continue;
+      }
+      if (!repo.files.length && !repo.unpushed.length) {
+        clean.push(repo);
+        continue;
+      }
+      out.push(line(clip(repo.name, width), ACCENT), ...wrap(`branch sekarang: ${repo.branch}`, width).map((t) => line(t, WARN)));
+      if (repo.files.length) out.push(line(`${repo.files.length} file belum di-commit:`, DIM));
+      for (const f of repo.files) {
+        const count = ` +${f.added} -${f.removed}`;
+        const room = width - count.length - 2;
+        // Keep the end of a long path: the file name matters most.
+        const chars = [...f.file];
+        const name = chars.length > room ? `…${chars.slice(-(room - 1)).join("")}` : f.file;
+        out.push(line(`${f.code} ${name}${count}`, "0", () => {
+          const opened = { name: repo.name, file: f.file, lines: null };
+          openDiff = opened;
+          scroll = 0;
+          changes.diff(repo.repo, f).then((lines) => { opened.lines = lines; }, (error) => { opened.lines = [error.message]; }).then(draw);
+        }));
+      }
+      if (repo.unpushed.length) {
+        out.push(line("commit belum di-push:", DIM));
+        for (const b of repo.unpushed) out.push(...wrap(`  ${b.branch}: ${b.commits}`, width).map((t) => line(t, b.branch === repo.branch ? WARN : DIM)));
+      }
+      if (repo.files.length) out.push(button("Minta review", () => reviewRepo(repo)));
+      out.push(gap);
+    }
+    if (clean.length) {
+      out.push(line("BERSIH", ACCENT));
+      for (const repo of clean) out.push(...wrap(`${repo.name} · ${repo.branch}`, width).map((t) => line(t, DIM)));
+      out.push(gap);
+    }
+    return [...out, button("Muat ulang", () => load("Changes"), DIM)];
+  }
+
+  function workerLines(width) {
+    const workers = data.Worker;
+    if (!workers) return [line("Memuat…", DIM)];
+    if (!workers.length) return [line("Belum ada worker.", DIM)];
+    return workers.flatMap((w) => {
+      const [icon, color] = STATE[w.status] ?? ["○", DIM];
+      const jump = () => {
+        // Focus moves to the worker, so this panel folds behind it.
+        active = null;
+        later(() => resize(false));
+        later(() => herdr("agent", "focus", w.pane));
+        return "moved";
+      };
+      return [
+        line(clip(`${icon} ${w.name}`, width), color, jump),
+        line(clip(`  ${w.state} · ${w.space}`, width), DIM, jump),
+        line(clip(`  ${w.info}`, width), DIM, jump),
+        line(clip(`  ${w.title}`, width), DIM, jump),
+        gap,
+      ];
+    });
+  }
+
+  const setting = settings({ line, button, gap, wrap, startInput, redraw: () => draw(), ACCENT, DIM, WARN, BAD, GOOD });
+  const VIEWS = {
+    Inbox: inboxLines,
+    PR: (w) => boardLines("PR", w),
+    Issue: (w) => boardLines("Issue", w),
+    Kanban: (w) => boardLines("Kanban", w),
+    Ringkasan: summaryLines,
+    Files: fileLines,
+    Changes: changeLines,
+    Worker: workerLines,
+    Setting: (w) => setting.lines(w),
+  };
+
+  const LOADERS = {
+    async PR() {
+      const host = forge();
+      const [pulls, waiting] = await Promise.all([host.pulls(), host.waiting()]);
+      return { sections: [
+        [`${host.pull} terbuka`, pulls, (p) => `${p.ref}${p.draft ? " · draft" : ""}`],
+        ["Menunggu lu", waiting, (w) => `${w.kind.replace(/_/g, " ")} · ${w.project}`],
+      ] };
+    },
+    async Issue() {
+      return { sections: [["Issue terbuka", await forge().issues(), (i) => i.ref]] };
+    },
+    async Kanban() {
+      const source = tracker();
+      if (!source) return { sections: [], empty: "Kanban tidak dipakai. Ubah di menu Setting." };
+      const head = (t) => [t.list?.name, t.priority?.priority].filter(Boolean).join(" · ");
+      return { sections: (await board(source)).map(([status, tasks]) => [status, tasks.map((t) => ({ ...t, title: t.name })), head]) };
+    },
+    async Ringkasan() {
+      const [collected, { agents: workers }] = await Promise.all([summary.collect(), api("agent", "list")]);
+      let usage = "";
+      try { usage = JSON.parse(fs.readFileSync(path.join(config.DATA, "usage.json"), "utf8")).text; } catch {}
+      return { ...collected, workers, usage };
+    },
+    Changes: () => changes.list(),
+    async Worker() {
+      const [{ agents }, { workspaces }] = await Promise.all([api("agent", "list"), api("workspace", "list")]);
+      const spaces = new Map(workspaces.map((w) => [w.workspace_id, w.label]));
+      return agents.map((a) => ({
+        pane: a.pane_id,
+        status: a.agent_status,
+        name: a.display_agent ?? a.agent,
+        state: a.tokens?.status ?? a.agent_status,
+        space: spaces.get(a.workspace_id) ?? a.workspace_id,
+        info: [a.tokens?.ctx, a.tokens?.model].filter(Boolean).join(" · "),
+        title: a.terminal_title_stripped ?? a.cwd,
+      }));
+    },
+  };
+
+  // Not queued: a slow GitLab must not hold up resizing and focus.
+  function load(name) {
+    if (!LOADERS[name]) return;
+    LOADERS[name]().then((result) => { data[name] = result; }, (error) => { data[name] = { error: error.message, setup: error.setup, offline: error.offline }; }).then(draw);
+  }
+
+  function panel(width, height) {
+    const body = VIEWS[view()]?.(width) ?? [line("Belum terhubung.", DIM)];
+    if (input) {
+      body.push(gap, line(`${input.label}  (Enter kirim, Esc batal)`, WARN), ...wrap(`${input.text}▌`, width).map((t) => line(t, "0")));
+    }
+    const head = [gap, line(view(), ACCENT), gap];
+    const visible = Math.max(0, height - head.length);
+    scroll = Math.max(0, Math.min(scroll, body.length - visible));
+    return [...head, ...body.slice(scroll, scroll + visible)];
+  }
+
+  function draw() {
+    const width = process.stdout.columns || FOLDED;
+    const height = process.stdout.rows || 24;
+    const unread = { Inbox: 0, Files: 0 };
+    for (const note of inbox) if (note.unread) unread[note.attachments.length ? "Files" : "Inbox"]++;
+    const menu = [""];
+    for (const [i, [icon, name]] of ITEMS.entries()) {
+      const label = `  ${icon}  ${name}${unread[name] ? ` •${unread[name]}` : ""}`;
+      menu.push(i === active ? paint(`${ACCENT};48;2;46;28;19`, label.padEnd(FOLDED - 2)) : paint(DIM, label), "");
+    }
+    const side = active !== null && width > FOLDED + 10 ? panel(width - FOLDED - 2, height) : null;
+    rows = new Map();
+    let out = "";
+    for (let y = 0; y < height; y++) {
+      out += `${ESC}${y + 1};1H${menu[y] ?? ""}${ESC}K`;
+      if (!side) continue;
+      const entry = side[y];
+      if (entry?.act) rows.set(y + 1, entry.act);
+      out += `${ESC}${y + 1};${FOLDED}H${paint(DIM, "│")} ${entry?.text ? paint(entry.style ?? "0", entry.text) : ""}`;
+    }
+    process.stdout.write(out);
+  }
+
+  // Herdr resizes by split ratio, so steer towards the target column count.
+  const resize = async (open) => {
+    // One resize can move less than asked, so repeat until the width is there.
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const layout = await layoutOf(self);
+      const rect = layout.panes.find((p) => p.pane_id === self)?.rect;
+      if (!rect || layout.panes.length < 2) return;
+      const target = open ? Math.round(layout.area.width * OPEN_SHARE) : FOLDED + 2;
+      const split = layout.splits
+        .filter((s) => s.direction === "right" && s.rect.x < rect.x && s.rect.x + s.rect.width >= rect.x + rect.width)
+        .sort((a, b) => a.rect.width - b.rect.width)[0];
+      if (!split) return;
+      const delta = (rect.width - target) / split.rect.width;
+      if (Math.abs(delta) * split.rect.width < 1) return;
+      await herdr("pane", "resize", "--pane", self, "--direction", delta > 0 ? "right" : "left", "--amount", Math.abs(delta).toFixed(4));
+    }
+  };
+
+  // The click focused the rail; hand the keyboard back unless something is being typed.
+  const release = () => { if (!input) later(() => herdr("pane", "focus", "--pane", self, "--direction", "left")); };
+
+  function click(x, y) {
+    if (x > FOLDED) {
+      const result = rows.get(y)?.();
+      draw();
+      if (result !== "moved") release();
+      return;
+    }
+    const row = y - 2;
+    if (x === FOLDED || row < 0 || row % 2 || row / 2 >= ITEMS.length) return release();
+    active = active === row / 2 ? null : row / 2;
+    scroll = 0;
+    input = openNote = openDiff = vpn = fileError = null;
+    deleting = false;
+    data = {};
+    setting.reset();
+    inbox = notes.list();
+    draw();
+    load(view());
+    const open = active !== null;
+    later(() => resize(open));
+    release();
+  }
+
+  function type(text) {
+    const paste = text.match(/\x1b\[200~([\s\S]*?)\x1b\[201~/);
+    if (paste) input.text += paste[1].replace(/\r\n?/g, "\n");
+    else if (text === "\x1b") input = null;
+    else if (text === "\r") {
+      const { text: value, submit } = input;
+      if (!value.trim()) return;
+      input = null;
+      submit(value.trim());
+      inbox = notes.list();
+    } else if (!text.startsWith("\x1b")) {
+      // Held or fast keys arrive batched, so apply them one at a time.
+      const chars = [...input.text];
+      for (const char of text) {
+        if (char === "\x7f" || char === "\b") chars.pop();
+        else if (char >= " ") chars.push(char);
+      }
+      input.text = chars.join("");
+    }
+    scroll = Infinity;
+    draw();
+    release();
+  }
+
+  process.stdout.write(`${ESC}?1049h${ESC}?25l${ESC}?1000h${ESC}?1006h${ESC}?2004h`);
+  process.stdin.setRawMode(true);
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (chunk) => {
+    const mouse = [...chunk.matchAll(/\x1b\[<(\d+);(\d+);(\d+)([Mm])/g)];
+    if (!mouse.length) {
+      if (input) type(chunk);
+      return;
+    }
+    for (const [, code, x, y, kind] of mouse) {
+      if (code === "64" || code === "65") {
+        scroll += code === "64" ? -3 : 3;
+        draw();
+      } else if (code === "0" && kind === "M") click(Number(x), Number(y));
+    }
+  });
+  // Herdr keeps split ratios, so another window size squeezes or widens the rail: steer it back.
+  let settle;
+  process.stdout.on("resize", () => {
+    draw();
+    clearTimeout(settle);
+    settle = setTimeout(() => later(() => resize(active !== null)), 600);
+  });
+  draw();
+  later(() => resize(false));
+  setInterval(() => {
+    inbox = notes.list();
+    if (view() === "Worker") load("Worker");
+    draw();
+  }, 3000);
+  // A rail left alone in its tab has nothing to sit beside.
+  setInterval(() => later(async () => { if ((await layoutOf(self)).panes.length < 2) process.exit(0); }), 5000);
+}
+
+const mode = process.argv[2];
+const fail = (error) => { console.error(error.message); process.exitCode = 1; };
+if (mode === "--toggle") toggle().catch(fail);
+else if (mode === "--ensure") openRail().catch(fail);
+else ui();

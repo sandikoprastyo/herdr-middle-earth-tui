@@ -1,0 +1,88 @@
+# Middle-earth: the Shire in light mode, Mordor in dark.
+[theme]
+name = "catppuccin"
+auto_switch = true
+light_name = "catppuccin-latte"
+dark_name = "catppuccin"
+
+[theme.custom]
+panel_bg = "reset"
+sidebar_bg = "#1a1412"
+active_row_bg = "#2e1c13"
+selection_bg = "#38251b"
+surface0 = "#251c17"
+surface1 = "#3a2518"
+surface_dim = "#171211"
+overlay0 = "#7a4a2e"
+overlay1 = "#a08e76"
+text = "#e4d6c2"
+subtext0 = "#c9b8a0"
+accent = "#e0662e"
+mauve = "#b07a9a"
+green = "#8fa05a"
+yellow = "#e0a640"
+red = "#d9502e"
+blue = "#7a8fb0"
+teal = "#6aa8a0"
+peach = "#f0663a"
+
+[theme.custom.light]
+panel_bg = "#f4ecd8"
+sidebar_bg = "#e6d8b4"
+active_row_bg = "#d5dcae"
+selection_bg = "#ddcda2"
+surface0 = "#ddcda2"
+surface1 = "#cdb88c"
+surface_dim = "#ece1c3"
+overlay0 = "#a8875a"
+overlay1 = "#88785b"
+text = "#3a3226"
+subtext0 = "#6a5a40"
+accent = "#4e7a32"
+mauve = "#7a4a7a"
+green = "#4e7a32"
+yellow = "#9a7412"
+red = "#a8432a"
+blue = "#3d5f8a"
+teal = "#2f7a72"
+peach = "#c0563a"
+
+[ui]
+status_indicators = "dots"
+sidebar_width = 30
+sidebar_max_width = 44
+pane_gaps = true
+pane_borders = "auto"
+pane_scrollbars = false
+tab_bar_right = [
+  { type = "command", command = 'node %APPDATA%\herdr\middle-earth\app\status.js', interval_seconds = 5, timeout_seconds = 20 },
+]
+
+[ui.sidebar.agents]
+row_gap = 1
+rows = [
+  ["state_icon", { token = "agent", bold = true }],
+  [{ token = "$status", fg = "#e0a640" }, { token = "workspace", dim = true }],
+  [{ token = "$ctx", fg = "#8fa05a" }, { token = "$model", fg = "#a08e76" }],
+]
+
+[ui.sidebar.spaces]
+row_gap = 1
+rows = [
+  ["state_icon", { token = "$realm", bold = true }],
+  [{ token = "workspace", dim = true }, "branch", "git_status"],
+]
+
+[ui.sound]
+enabled = true
+done_path = "sounds/done-alert.mp3"
+request_path = "sounds/needs-you.mp3"
+
+[ui.toast]
+delivery = "herdr"
+
+[[keys.command]]
+key = ["prefix+m", "ctrl+alt+m"]
+type = "plugin_action"
+command = "middle-earth.toggle"
+description = "menu rail"
