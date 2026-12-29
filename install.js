@@ -46,6 +46,12 @@ title = "menu"
 placement = "split"
 command = ${command()}
 
+[[panes]]
+id = "wiki"
+title = "wiki"
+placement = "tab"
+command = ${JSON.stringify(["node", path.join(APP, "wiki.js").replaceAll("\\", "/")])}
+
 [[actions]]
 id = "toggle"
 title = "Menu: toggle"

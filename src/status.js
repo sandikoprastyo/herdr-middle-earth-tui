@@ -7,22 +7,16 @@ const { promisify } = require("node:util");
 const fs = require("node:fs");
 const path = require("node:path");
 const { DATA } = require("./config");
+const lore = require("./lore");
 
 const STATE = path.join(DATA, "state.json");
 const USAGE = path.join(DATA, "usage.json");
 const HERDR = process.env.HERDR_BIN_PATH || "herdr";
 const USAGE_EVERY_MS = 5 * 60_000;
 
-const HEROES = {
-  Gandalf: ["🧙", "Gandalf the White"],
-  Aragorn: ["👑", "King Elessar"],
-  Frodo: ["💍", "Frodo Elf-friend"],
-  Sam: ["🍳", "Samwise the Gardener"],
-  Legolas: ["🏹", "Prince Legolas"],
-  Gimli: ["🪓", "Gimli of Helm's Deep"],
-  Sauron: ["🔥", "Annatar"],
-};
-const REALMS = ["🌿 Shire", "🌄 Rivendell", "🏰 Gondor", "🐎 Rohan", "🍂 Lórien", "🪨 Moria", "🌋 Mordor"];
+// Gandalf answers the Inbox, so no ordinary agent takes his name.
+const HEROES = Object.fromEntries(lore.HEROES.filter((h) => h.key !== "gandalf").map((h) => [h.name, [h.icon, h.rare]]));
+const REALMS = lore.REALMS.map((r) => `${r.icon} ${r.name}`);
 const JOURNEY = [[60, "Into Mordor"], [30, "Into the Wild"], [10, "Far from home"], [0, "On the road"]];
 const STATUS = { idle: "Resting", blocked: "Awaits counsel", done: "Returned", unknown: "Lost" };
 

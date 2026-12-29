@@ -11,6 +11,7 @@ const { tracker, board } = require("./tracker");
 const summary = require("./summary");
 const changes = require("./changes");
 const settings = require("./settings");
+const lore = require("./lore");
 const path = require("node:path");
 
 const run = promisify(execFile);
@@ -19,7 +20,7 @@ const herdr = async (...args) => (await run(HERDR, args, { windowsHide: true, en
 const api = async (...args) => JSON.parse(await herdr(...args)).result;
 
 const LABEL = "menu";
-const ITEMS = [["◈", "Inbox"], ["⑂", "PR"], ["◎", "Issue"], ["▦", "Kanban"], ["▥", "Ringkasan"], ["▤", "Files"], ["±", "Changes"], ["☻", "Worker"], ["⚙", "Setting"]];
+const ITEMS = [["◈", "Inbox"], ["⑂", "PR"], ["◎", "Issue"], ["▦", "Kanban"], ["▥", "Ringkasan"], ["▤", "Files"], ["±", "Changes"], ["☻", "Worker"], ["❖", "Wiki"], ["⚙", "Setting"]];
 const FOLDED = 16;
 const OPEN_SHARE = 0.45;
 const ESC = "\x1b[";
@@ -87,6 +88,7 @@ function ui() {
   let active = null;
   let queue = Promise.resolve();
   let scroll = 0;
+  let step = 2;
   let rows = new Map();
   let input = null; // { label, text, submit }
   let openNote = null; // file path of the note being read
@@ -383,6 +385,36 @@ function ui() {
     return [...out, button("Muat ulang", () => load("Changes"), DIM)];
   }
 
+  // Each page opens as its own tab next to the terminals.
+  async function openWiki(entry, rare) {
+    const { workspace_id } = await layoutOf(self);
+    const opened = await api("plugin", "pane", "open", "--plugin", "middle-earth", "--entrypoint", "wiki", "--placement", "tab",
+      "--workspace", workspace_id, "--env", `HME_WIKI=${entry.key}`, "--env", `HME_RARE=${rare ? 1 : 0}`, "--focus");
+    await herdr("tab", "rename", opened.plugin_pane.pane.tab_id, rare ? entry.rare : entry.name);
+  }
+
+  const wikiLink = (entry, label, rare, style = "0") => line(label, style, () => {
+    active = null;
+    later(() => resize(false));
+    later(() => openWiki(entry, rare));
+    return "moved";
+  });
+
+  function wikiLines(width) {
+    const out = [];
+    const present = (data.Wiki ?? []).map((label) => ({ label, hero: lore.heroNamed(label) })).filter((a) => a.hero);
+    if (present.length) {
+      out.push(line("AGENT KAMU", ACCENT));
+      for (const { label, hero } of present) out.push(wikiLink(hero, clip(label, width), label.endsWith(hero.rare), "1"));
+      out.push(gap);
+    }
+    out.push(line("TOKOH", ACCENT));
+    for (const hero of lore.HEROES) out.push(wikiLink(hero, clip(`${hero.icon} ${hero.name}`, width)));
+    out.push(gap, line("TEMPAT (nama space)", ACCENT));
+    for (const realm of lore.REALMS) out.push(wikiLink(realm, clip(`${realm.icon} ${realm.name}`, width)));
+    return out;
+  }
+
   function workerLines(width) {
     const workers = data.Worker;
     if (!workers) return [line("Memuat…", DIM)];
@@ -401,6 +433,7 @@ function ui() {
         line(clip(`  ${w.state} · ${w.space}`, width), DIM, jump),
         line(clip(`  ${w.info}`, width), DIM, jump),
         line(clip(`  ${w.title}`, width), DIM, jump),
+        ...(lore.heroNamed(w.name) ? [wikiLink(lore.heroNamed(w.name), "  ❖ Siapa dia?", w.name.endsWith(lore.heroNamed(w.name).rare), DIM)] : []),
         gap,
       ];
     });
@@ -416,6 +449,7 @@ function ui() {
     Files: fileLines,
     Changes: changeLines,
     Worker: workerLines,
+    Wiki: wikiLines,
     Setting: (w) => setting.lines(w),
   };
 
@@ -444,6 +478,9 @@ function ui() {
       return { ...collected, workers, usage };
     },
     Changes: () => changes.list(),
+    async Wiki() {
+      return (await api("agent", "list")).agents.map((a) => a.display_agent).filter(Boolean);
+    },
     async Worker() {
       const [{ agents }, { workspaces }] = await Promise.all([api("agent", "list"), api("workspace", "list")]);
       const spaces = new Map(workspaces.map((w) => [w.workspace_id, w.label]));
@@ -482,9 +519,11 @@ function ui() {
     const unread = { Inbox: 0, Files: 0 };
     for (const note of inbox) if (note.unread) unread[note.attachments.length ? "Files" : "Inbox"]++;
     const menu = [""];
+    step = height > ITEMS.length * 2 ? 2 : 1;
     for (const [i, [icon, name]] of ITEMS.entries()) {
       const label = `  ${icon}  ${name}${unread[name] ? ` •${unread[name]}` : ""}`;
-      menu.push(i === active ? paint(`${ACCENT};48;2;46;28;19`, label.padEnd(FOLDED - 2)) : paint(DIM, label), "");
+      menu.push(i === active ? paint(`${ACCENT};48;2;46;28;19`, label.padEnd(FOLDED - 2)) : paint(DIM, label));
+      if (step === 2) menu.push("");
     }
     const side = active !== null && width > FOLDED + 10 ? panel(width - FOLDED - 2, height) : null;
     rows = new Map();
@@ -528,8 +567,8 @@ function ui() {
       return;
     }
     const row = y - 2;
-    if (x === FOLDED || row < 0 || row % 2 || row / 2 >= ITEMS.length) return release();
-    active = active === row / 2 ? null : row / 2;
+    if (x === FOLDED || row < 0 || row % step || row / step >= ITEMS.length) return release();
+    active = active === row / step ? null : row / step;
     scroll = 0;
     input = openNote = openDiff = vpn = fileError = null;
     deleting = false;
