@@ -551,7 +551,7 @@ function ui() {
         line(clip(`  ${w.task}`, width), "0", jump),
         ...(w.time ? [line(clip(`  ${w.time}`, width), DIM, jump)] : []),
         ...(said ? [line(clip(`  “${said}”`, width), DIM, jump), button(t("result.see"), () => { openResult = w.pane; scroll = 0; })] : []),
-        ...(hero ? [wikiLink(hero, "  ❖ Siapa dia?", Boolean(hero.rare) && w.name.endsWith(hero.rare!), DIM)] : []),
+        ...(hero ? [wikiLink(hero, `  ${t("worker.who")}`, Boolean(hero.rare) && w.name.endsWith(hero.rare!), DIM)] : []),
         gap,
       ];
     })];
