@@ -83,6 +83,8 @@ Unblock-File .\menu.exe
 
 Opening `menu.exe` without a command (a double click) asks whether to install. Afterwards, open Windows Terminal, click `˅` beside the tabs and choose **Herdr Middle-earth**.
 
+The installer then asks, one by one, about any of `omp`, `claude`, `agy`, `gh` and `glab` that is missing; programs already on `PATH` are skipped. It uses the vendor's install script, or `winget` for `gh` and `glab`, and runs nothing unless you answer `y`. Sign in to each before using it.
+
 The program is not code-signed. `menu.exe.sha256` beside it in the release holds its checksum.
 
 **From source** (needs [Rust](https://rustup.rs) 1.88+):

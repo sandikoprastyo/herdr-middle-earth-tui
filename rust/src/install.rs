@@ -6,6 +6,7 @@ use crate::herdr::{self, list, text};
 use crate::{data, font, proc, songs};
 use regex_lite::Regex;
 use serde_json::{Map, Value, json};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -17,6 +18,15 @@ const SOUNDS: [(&str, &[u8]); 2] = [
     ("needs-you.mp3", include_bytes!("../../assets/needs-you.mp3")),
 ];
 const PROFILE: &str = "Herdr Middle-earth";
+/// Optional programs the installer offers: name, the vendor's own Windows install command,
+/// and what to run afterwards to sign in.
+const TOOLS: [(&str, &str, &str); 5] = [
+    ("omp", "irm https://omp.sh/install.ps1 | iex", "omp"),
+    ("claude", "irm https://claude.ai/install.ps1 | iex", "claude"),
+    ("agy", "irm https://antigravity.google/cli/install.ps1 | iex", "agy"),
+    ("gh", "winget install --id GitHub.cli -e --source winget", "gh auth login"),
+    ("glab", "winget install --id GLab.GLab -e --source winget", "glab auth login"),
+];
 const EXE: &str = "menu.exe";
 /// What earlier versions put in app/ and beside the data.
 const OLD_APP: &[&str] = &[
@@ -94,7 +104,7 @@ pub fn welcome() -> Result<(), String> {
     let read = |line: &mut String| std::io::stdin().read_line(line).is_ok_and(|n| n > 0);
     say(t!("install.welcome"));
     // No console input (a pipe, a script) means no consent.
-    if !read(&mut answer) || !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes" | "ya") {
+    if !read(&mut answer) || !yes(&answer) {
         say(t!("install.usage"));
     } else if let Err(error) = run(false, std::iter::empty()) {
         say(error);
@@ -125,11 +135,45 @@ pub fn run(uninstall: bool, args: impl Iterator<Item = String>) -> Result<(), St
         return Err(t!("install.git").into());
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    install(&paths, options, &exe)
+    install(&paths, options, &exe)?;
+    offer_tools();
+    Ok(())
 }
 
 fn found(program: &str) -> bool {
     proc::output(Command::new("where").arg(program), b"", Duration::from_secs(30)).is_ok_and(|out| out.ok)
+}
+
+/// Asks about each missing tool and runs its install command only on a typed yes.
+/// Without a console there is nobody to ask, so nothing is offered.
+fn offer_tools() {
+    if !std::io::stdin().is_terminal() {
+        return;
+    }
+    for (program, command, login) in TOOLS {
+        if found(program) {
+            continue;
+        }
+        say(t!("install.tool", program = program, command = command));
+        let mut answer = String::new();
+        if std::io::stdin().read_line(&mut answer).is_err() || !yes(&answer) {
+            continue;
+        }
+        // The console is handed over: the installer prints its own progress and questions.
+        // PowerShell reports success after a failed download or a failed winget unless told otherwise.
+        // `try` catches those without changing how the vendor's script itself handles errors.
+        let script = format!("try {{ {command} }} catch {{ Write-Output $_; exit 1 }}; exit $LASTEXITCODE");
+        let status = Command::new("powershell").args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script]).status();
+        if status.is_ok_and(|s| s.success()) {
+            say(t!("install.toolDone", program = program, login = login));
+        } else {
+            say(t!("install.toolFailed", program = program, command = command));
+        }
+    }
+}
+
+fn yes(answer: &str) -> bool {
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes" | "ya")
 }
 
 fn say(text: impl std::fmt::Display) {
