@@ -16,6 +16,8 @@ import * as lore from "./lore.ts";
 import * as music from "./music.ts";
 import { icon } from "./icons.ts";
 import { page } from "./wikipage.ts";
+import * as sessions from "./sessions.ts";
+import { conflicts, type Conflict } from "./conflicts.ts";
 import path from "node:path";
 
 const run = promisify(execFile);
@@ -470,10 +472,15 @@ function ui() {
   }
 
   function workerLines(width: number): Line[] {
-    const workers: { pane: string; status: string; name: string; state: string; space: string; info: string; title?: string }[] | undefined = data.Worker;
-    if (!workers) return [line(t("common.loading"), DIM)];
-    if (!workers.length) return [line(t("worker.none"), DIM)];
-    return workers.flatMap((w) => {
+    const loaded: { error?: string; clashes: Conflict[]; workers: { pane: string; status: string; name: string; state: string; space: string; info: string; title?: string }[] } | undefined = data.Worker;
+    if (!loaded) return [line("Memuat…", DIM)];
+    if (loaded.error) return wrap(loaded.error, width).map((t) => line(t, BAD));
+    const { workers, clashes } = loaded;
+    if (!workers.length) return [line("Belum ada worker.", DIM)];
+    const warnings = clashes.flatMap((c) => [
+      ...wrap(`⚠ Tabrakan di ${c.repo}: ${c.names.join(" & ")} sama-sama mengubah repo ini.`, width).map((t) => line(t, BAD)), gap,
+    ]);
+    return [...warnings, ...workers.flatMap((w) => {
       const hero = lore.heroNamed(w.name);
       const [icon, color] = STATE[w.status] ?? ["○", DIM];
       const jump = () => {
@@ -491,7 +498,7 @@ function ui() {
         ...(hero ? [wikiLink(hero, `  ${t("worker.who")}`, Boolean(hero.rare) && w.name.endsWith(hero.rare!), DIM)] : []),
         gap,
       ];
-    });
+    })];
   }
 
   const setting = settings({ line, button, gap, wrap, startInput, redraw: () => draw(), ACCENT, DIM, WARN, BAD, GOOD });
@@ -541,15 +548,19 @@ function ui() {
     async Worker() {
       const [{ agents }, { workspaces }]: [{ agents: Agent[] }, { workspaces: Workspace[] }] = await Promise.all([api("agent", "list"), api("workspace", "list")]);
       const spaces = new Map(workspaces.map((w) => [w.workspace_id, w.label]));
-      return agents.map((a) => ({
-        pane: a.pane_id,
-        status: a.agent_status,
-        name: a.display_agent ?? a.agent,
-        state: a.tokens?.status ?? a.agent_status,
-        space: spaces.get(a.workspace_id) ?? a.workspace_id,
-        info: [a.agent, a.tokens?.model, a.tokens?.ctx].filter(Boolean).join(" · "),
-        title: a.terminal_title_stripped ?? a.cwd,
-      }));
+      const seen = agents.map((a) => ({ agent: a, name: a.display_agent ?? a.agent, session: sessions.read(a) }));
+      return {
+        clashes: await conflicts(seen),
+        workers: seen.map(({ agent: a, name }) => ({
+          pane: a.pane_id,
+          status: a.agent_status,
+          name,
+          state: a.tokens?.status ?? a.agent_status,
+          space: spaces.get(a.workspace_id) ?? a.workspace_id,
+          info: [a.agent, a.tokens?.model, a.tokens?.ctx].filter(Boolean).join(" · "),
+          title: a.terminal_title_stripped ?? a.cwd,
+        })),
+      };
     },
   };
 
