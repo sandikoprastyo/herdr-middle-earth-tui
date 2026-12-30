@@ -371,6 +371,25 @@ fn session_titles() -> Vec<String> {
     titles
 }
 
+/// The title and first lines of a result report, without any line that carries a key or password.
+fn brief(report: &str) -> String {
+    let lines: Vec<&str> = report.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("```") && !secrets::content(l)).take(8).collect();
+    lines.join("\n").chars().take(600).collect()
+}
+
+/// What today's handoff result reports say was done, newest first.
+fn results_today() -> Vec<String> {
+    let midnight = std::time::UNIX_EPOCH + Duration::from_millis(time::midnight_ms().max(0) as u64);
+    let Ok(entries) = std::fs::read_dir(data::dir().join("handoff")) else { return Vec::new() };
+    let mut fresh: Vec<_> = entries
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".result.md"))
+        .filter_map(|e| Some((e.metadata().and_then(|m| m.modified()).ok().filter(|at| *at >= midnight)?, e.path())))
+        .collect();
+    fresh.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    fresh.into_iter().take(20).filter_map(|(_, path)| Some(brief(&std::fs::read_to_string(path).ok()?))).filter(|b| !b.is_empty()).collect()
+}
+
 /// The key as a whole number: "SCRUM-1" is not found in "SCRUM-12".
 fn mentions(name: &str, key: &str) -> bool {
     name.match_indices(key).any(|(at, _)| !name[at + key.len()..].starts_with(|c: char| c.is_ascii_digit()))
@@ -430,7 +449,8 @@ fn facts() -> String {
         "repo_aktif": active.iter().map(|r| json!({ "name": r.name, "branch": r.branch, "commits": r.commits, "dirty": r.dirty })).collect::<Vec<_>>(),
         "task_berubah_hari_ini": tasks.map_or_else(Vec::new, |t| t.touched.clone()),
         "mr_dibuat_hari_ini": created.map_or_else(Vec::new, |c| c.iter().map(|m| format!("{} {} [{}]", m.id, m.title, m.state)).collect()),
-        "judul_sesi_agent_hari_ini": session_titles(),
+        "hasil_kerja_hari_ini": results_today(),
+        "judul_kerja_tanpa_bukti_hasil": session_titles(),
         "catatan_vault": vault_notes(&keys),
         "sumber_gagal": failed,
     });
@@ -446,7 +466,7 @@ fn daily_format() -> String {
 /// `menu daily <note>`: writes the daily update as Gandalf's reply in that note.
 pub fn daily(note: &Path) {
     // The rules come last, so the chosen language holds whatever the skill is written in.
-    let system = format!("{}\n\n{}", daily_format(), t!("prompt.dailyRules"));
+    let system = format!("{}\n\n{}\n\n{}", daily_format(), t!("prompt.dailyRules"), t!("prompt.ownWork"));
     notes::reply(note, &system, &t!("prompt.dailyData", facts = facts()), &[]);
 }
 
@@ -459,7 +479,7 @@ pub fn asks_activity(text: &str) -> bool {
 
 /// For such a note: the rules to add to the system prompt, and today's data.
 pub fn activity() -> (String, String) {
-    let rules = format!("{}\n\n{}", t!("prompt.activity"), daily_format());
+    let rules = format!("{}\n\n{}\n\n{}", t!("prompt.activity"), daily_format(), t!("prompt.ownWork"));
     (rules, t!("prompt.dailyData", facts = facts()))
 }
 
@@ -475,6 +495,16 @@ mod tests {
         }
     }
     use super::*;
+
+    #[test]
+    fn a_report_is_cut_short_and_loses_its_secret_lines() {
+        let token = format!("ghp_{}", "A1".repeat(18));
+        let report = format!("# Hasil: login diperbaiki\n\ntoken = {token}\n```\nsatu\n{}", "panjang sekali\n".repeat(100));
+        let short = super::brief(&report);
+        assert!(short.starts_with("# Hasil: login diperbaiki\nsatu\n"), "{short}");
+        assert!(!short.contains(&token) && short.lines().count() == 8, "{short}");
+        assert_eq!(super::brief(&"é".repeat(2000)).chars().count(), 600);
+    }
 
     /// A committed repo in a fresh temp folder.
     fn repo(tag: &str, files: &[(&str, &str)]) -> (PathBuf, String) {

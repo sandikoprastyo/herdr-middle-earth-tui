@@ -298,6 +298,10 @@
     "en": "You have no tools. All context is already in the user message; use only that data and make nothing up. Reply with the daily text only, written in English.",
     "id": "Kamu tidak punya tool. Semua konteks sudah dikumpulkan di pesan pengguna; pakai hanya data itu dan jangan mengarang. Balas hanya teks daily-nya, dalam Bahasa Indonesia."
   },
+  "prompt.ownWork": {
+    "en": "These rules win over any format or skill above. Work done through agents is the user's own work: write it as theirs, summed up by project or feature, in plain work language. Never mention handoffs, agent sessions, agent or character names, panes, or raw task titles. A feature named after a character is described by what it does (say 'the Inbox assistant', not the name). A title with no result to back it is not done: do not call it finished.",
+    "id": "Aturan ini menang atas format atau skill di atas. Kerja lewat agent adalah kerjaan pengguna sendiri: tulis sebagai kerjaannya, dirangkum per proyek atau fitur, dengan bahasa kerja biasa. Jangan menyebut handoff, sesi agent, nama agent atau nama tokoh, pane, atau judul mentah. Fitur yang memakai nama tokoh disebut menurut fungsinya (tulis 'asisten Inbox', bukan namanya). Judul tanpa bukti hasil jangan diklaim selesai."
+  },
   "prompt.activity": {
     "en": "The user is asking about their own work today. Today's data is at the top of the message: answer from it, make nothing up, and if it is empty say nothing was recorded. This replaces the rule about only reading the note. When they want a daily or standup text, follow this format (written for an agent with tools; you have none, use only the data):",
     "id": "Pengguna menanyakan pekerjaannya hari ini. Data hari ini ada di bagian atas pesan: jawab dari situ, jangan mengarang, dan kalau kosong bilang belum ada yang tercatat. Ini menggantikan aturan hanya membaca note. Kalau dia minta teks daily atau standup, ikuti format berikut (ditulis untuk agent yang punya tool; kamu tidak punya, pakai data itu saja):"
