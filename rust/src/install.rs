@@ -17,7 +17,7 @@ const SOUNDS: [(&str, &[u8]); 2] = [
     ("done-alert.mp3", include_bytes!("../../assets/done-alert.mp3")),
     ("needs-you.mp3", include_bytes!("../../assets/needs-you.mp3")),
 ];
-const PROFILE: &str = "Herdr Middle-earth";
+pub const PROFILE: &str = "Herdr Middle-earth";
 /// Optional programs the installer offers: name, the vendor's own Windows install command,
 /// and what to run afterwards to sign in.
 const TOOLS: [(&str, &str, &str); 5] = [
@@ -44,7 +44,7 @@ pub struct Paths {
 }
 
 impl Paths {
-    fn from_env() -> Result<Self, String> {
+    pub fn from_env() -> Result<Self, String> {
         let dir = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute()).ok_or_else(|| t!("install.noFolder", name = name));
         let (appdata, local) = (dir("APPDATA")?, dir("LOCALAPPDATA")?);
         let config = std::env::var_os("HERDR_CONFIG_PATH").map_or_else(|| appdata.join("herdr").join("config.toml"), PathBuf::from);
@@ -55,19 +55,19 @@ impl Paths {
         self.appdata.join("herdr")
     }
 
-    fn data(&self) -> PathBuf {
+    pub fn data(&self) -> PathBuf {
         self.herdr().join("middle-earth")
     }
 
-    fn app(&self) -> PathBuf {
+    pub fn app(&self) -> PathBuf {
         self.data().join("app")
     }
 
-    fn fonts(&self) -> PathBuf {
+    pub fn fonts(&self) -> PathBuf {
         self.local.join("Microsoft").join("Windows").join("Fonts")
     }
 
-    fn terminal_settings(&self) -> Vec<PathBuf> {
+    pub fn terminal_settings(&self) -> Vec<PathBuf> {
         ["Microsoft.WindowsTerminal_8wekyb3d8bbwe", "Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe"]
             .iter()
             .map(|package| self.local.join("Packages").join(package).join("LocalState").join("settings.json"))
@@ -75,7 +75,7 @@ impl Paths {
             .collect()
     }
 
-    fn fragment(&self) -> PathBuf {
+    pub fn fragment(&self) -> PathBuf {
         self.local.join("Microsoft").join("Windows Terminal").join("Fragments").join("MiddleEarth")
     }
 }
@@ -361,7 +361,7 @@ fn write_font(dir: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
     Ok(file)
 }
 
-fn font_files(dir: &Path) -> Vec<PathBuf> {
+pub fn font_files(dir: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -371,7 +371,7 @@ fn font_files(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-const FONT_KEY: &str = r"HKCU\Software\Microsoft\Windows NT\CurrentVersion\Fonts";
+pub const FONT_KEY: &str = r"HKCU\Software\Microsoft\Windows NT\CurrentVersion\Fonts";
 
 /// Adds or removes the font for running programs, then tells them the fonts changed.
 fn announce_font(call: &str, file: &Path) -> Result<(), String> {

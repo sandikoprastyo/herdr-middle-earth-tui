@@ -2,13 +2,14 @@
 //! `menu status` is Herdr's status line; `menu wiki <key>` is a page in its own tab;
 //! `menu gandalf|review|daily|eye <note>` are the background jobs that answer a note;
 //! `menu tasks` lists the open tracker tasks and `menu claude-status` is Claude Code's status line;
-//! `menu report <json>` writes the note about a finished turn;
+//! `menu report <json>` writes the note about a finished turn; `menu doctor` checks the setup;
 //! `menu install` and `menu uninstall` set it all up or take it away.
 #[macro_use]
 mod text;
 mod brain;
 mod console;
 mod data;
+mod doctor;
 mod eye;
 mod fellowship;
 mod font;
@@ -49,6 +50,12 @@ fn main() {
         }
         Some("claude-status") => status::claude_line(),
         Some("report") => report::run(&args.next().unwrap_or_default()),
+        Some("doctor") => {
+            if !doctor::check() {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
         Some("wiki") => {
             wiki::run(args.next(), args.next().as_deref() == Some("rare"));
             Ok(())

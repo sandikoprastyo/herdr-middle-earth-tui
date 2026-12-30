@@ -153,6 +153,14 @@ JIRA_API_TOKEN=...
 - **`agy` is less contained.** It has no way to switch its tools off, so the menu denies their permissions for each call (reading and writing files, commands, URLs, MCP) without touching your `agy` settings, and runs it sandboxed in an empty folder. It **can still search the web and start subagents** (image generation included), so text in a note or attachment could talk it into sending parts of what it was given to the web. It also keeps each call in its own conversation history, and adds your global `agy` rules and skills to it. It takes no pictures, and PDF and Office files need `omp` installed.
 - The VPN script runs only after you confirm in the menu and accept the Administrator prompt.
 
+## Doctor
+
+```powershell
+& "$env:APPDATA\herdr\middle-earth\app\menu.exe" doctor
+```
+
+Checks Herdr, git, `omp`, `claude`, `agy`, `gh` and `glab` (installed and signed in), the icon font, the Windows Terminal profile, the plugin, the configs, whether the VPN script exists, and `claude` hooks whose program is not on `PATH`, and says how to fix each finding. It only reads: the VPN script is never run and no token or `.env` value is printed. It exits with code 1 when something needs fixing.
+
 ## Uninstall
 
 ```powershell
