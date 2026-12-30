@@ -20,7 +20,7 @@ pub fn request(agent: &Value, who: &str, reviewed: Option<u64>) -> Option<u64> {
         return None;
     }
     let log = sessions::file_of(agent)?;
-    let title: String = session.title.chars().take(80).collect();
+    let title: String = session.title.lines().next().unwrap_or("").chars().take(80).collect();
     let text = format!("{}\nSession: {}", t!("eye.title", who = who, task = title), log.display());
     match notes::create(&text) {
         Ok(note) => notes::ask(&note, "eye"),

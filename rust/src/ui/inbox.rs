@@ -196,7 +196,7 @@ impl Ui {
         }
         if note.turns.last().is_some_and(|t| t.who == "Lu" && !t.text.is_empty()) {
             let file = file.clone();
-            out.push(button(t!("note.send"), ACCENT, move |_| notes::ask(&file, "gandalf")));
+            out.push(button(t!("note.send"), ACCENT, move |_| notes::ask(&file, notes::job_of(&file))));
         }
         if self.input.is_none() {
             out.extend(self.note_buttons(&note));
@@ -233,7 +233,7 @@ impl Ui {
                 ui.start_input(t!("note.editLabel"), &typed, move |_, text| {
                     let whole = if attached.is_empty() { text.to_string() } else { format!("{attached}\n{text}") };
                     match notes::rewrite(&file, &whole) {
-                        Ok(()) => notes::ask(&file, "gandalf"),
+                        Ok(()) => notes::ask(&file, notes::job_of(&file)),
                         Err(error) => eprintln!("{error}"),
                     }
                 });

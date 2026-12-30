@@ -19,8 +19,12 @@ pub struct Output {
 /// Runs without a window, feeding `input`, and kills the program once `limit` passes.
 pub fn output(command: &mut Command, input: &[u8], limit: Duration) -> std::io::Result<Output> {
     let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(CREATE_NO_WINDOW).spawn()?;
+    // Written from its own thread: a program that answers before reading it all must not lock up.
     if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(input);
+        let input = input.to_vec();
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&input);
+        });
     }
     let (send, done) = channel();
     let mut pipes: [Option<Box<dyn Read + Send>>; 2] = [None, None];
@@ -113,4 +117,16 @@ pub fn run_elevated(script: &str) -> bool {
     let command = format!("Start-Process powershell -Verb RunAs -ArgumentList '{args}'");
     let out = output(Command::new("powershell").args(["-NoProfile", "-Command", &command]), b"", Duration::from_secs(600));
     out.is_ok_and(|o| o.ok)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn feeds_more_than_a_command_line_holds() {
+        let input = "baris panjang sekali\r\n".repeat(20_000);
+        let out = output(Command::new("findstr").arg("^"), input.as_bytes(), Duration::from_secs(30)).unwrap();
+        assert!(out.ok && out.stdout.len() >= input.len() - 2, "{} of {}", out.stdout.len(), input.len());
+    }
 }
