@@ -18,6 +18,7 @@ import { icon } from "./icons.ts";
 import { page } from "./wikipage.ts";
 import * as sessions from "./sessions.ts";
 import { conflicts, type Conflict } from "./conflicts.ts";
+import * as fellowship from "./fellowship.ts";
 import path from "node:path";
 
 const run = promisify(execFile);
@@ -42,6 +43,8 @@ const WARN = "38;2;224;166;64";
 const BAD = "38;2;217;80;46";
 const GOOD = "38;2;143;160;90";
 const STATE: Record<string, [icon: string, color: string]> = { working: ["●", WARN], blocked: ["!", BAD], done: ["✓", GOOD] };
+
+type Worker = fellowship.Card & { pane: string; program: string; status: string; name: string; state: string; space: string; info: string };
 
 const layoutOf = async (pane?: string): Promise<Layout> => (await api("pane", "layout", ...(pane ? ["--pane", pane] : ["--current"]))).layout;
 
@@ -108,6 +111,9 @@ function ui() {
   let fileError: string | null = null;
   let musicError: string | null = null;
   let openDiff: { name: string; file: string; lines: string[] | null } | null = null; // { name, file, lines } of the file being read in Changes
+  let openResult: string | null = null; // pane of the worker whose report is being read
+  // "Lanjutkan semalam": first the list to confirm, then what happened to each.
+  let resuming: { skip: Set<string>; results?: string[] } | null = null;
   let vpn: { confirm?: boolean; message?: string } | null = null; // { confirm } or { message }
   // Filled by LOADERS; each view knows the shape of its own entry.
   let data: Record<string, any> = {}; // per-view fetched data
@@ -280,7 +286,7 @@ function ui() {
   function show(name: string) {
     active = ITEMS.findIndex(([, n]) => n === name);
     scroll = 0;
-    input = openNote = openDiff = wiki = vpn = null;
+    input = openNote = openDiff = wiki = vpn = openResult = resuming = null;
     deleting = false;
     data = {};
     setting.reset();
@@ -471,31 +477,81 @@ function ui() {
     return out;
   }
 
+  // Focus moves to the worker, so this panel folds behind it.
+  const jumpTo = (pane: string) => () => {
+    active = null;
+    later(() => resize(false));
+    later(() => herdr("agent", "focus", pane));
+    return "moved";
+  };
+
+  async function goOn(chosen: Worker[]) {
+    const run = resuming!;
+    run.results = ["Mengirim…"];
+    const results: string[] = [];
+    // One at a time: each is checked right before its message goes in.
+    for (const w of chosen) {
+      const why = await fellowship.resume(w.pane).catch((error: Failure) => error.message);
+      results.push(why ? `– ${w.name}: dilewati, ${why}` : `✓ ${w.name}: disuruh lanjut`);
+    }
+    run.results = results;
+    draw();
+  }
+
+  function resumeLines(width: number, behind: Worker[]): Line[] {
+    const { skip, results } = resuming!;
+    if (results) return [...results.flatMap((r) => wrap(r, width).map((t) => line(t, r.startsWith("✓") ? GOOD : WARN))), gap, button("Tutup", () => { resuming = null; }, DIM)];
+    const ready = behind.filter((w) => w.status === "idle" || w.status === "done");
+    const chosen = ready.filter((w) => !skip.has(w.pane));
+    const out = [line("LANJUTKAN SEMALAM", ACCENT), ...wrap("Tiap yang dicentang disuruh meneruskan tugas terakhirnya. Klik untuk centang.", width).map((t) => line(t, DIM)), gap];
+    for (const w of behind) {
+      const picked = !skip.has(w.pane);
+      const can = ready.includes(w);
+      const act = can ? () => { if (picked) skip.add(w.pane); else skip.delete(w.pane); } : jumpTo(w.pane);
+      out.push(line(clip(`${can ? (picked ? "●" : "○") : "!"} ${w.name} · ${w.program}`, width), can ? (picked ? GOOD : DIM) : BAD, act),
+        line(clip(`  ${w.task}`, width), DIM, act));
+      if (!can) out.push(line(clip("  menunggu jawaban lu: klik, jawab sendiri", width), BAD, act));
+      out.push(gap);
+    }
+    if (chosen.length) out.push(button(`Ya, lanjutkan (${chosen.length})`, () => { goOn(chosen); }, GOOD));
+    return [...out, button("Batal", () => { resuming = null; }, DIM)];
+  }
+
+  function resultLines(width: number, w: Worker): Line[] {
+    return [button("‹ Semua", () => { openResult = null; scroll = 0; }, DIM), gap,
+      line(clip(w.name, width), ACCENT), ...wrap(w.task, width).map((t) => line(t, "1")), line(clip(w.time, width), DIM), gap,
+      ...wrap(w.report || "Belum ada laporan.", width).map((t) => line(t, "0")), gap,
+      button("Buka pane", jumpTo(w.pane))];
+  }
+
   function workerLines(width: number): Line[] {
-    const loaded: { error?: string; clashes: Conflict[]; workers: { pane: string; status: string; name: string; state: string; space: string; info: string; title?: string }[] } | undefined = data.Worker;
+    const loaded: { error?: string; clashes: Conflict[]; workers: Worker[] } | undefined = data.Worker;
     if (!loaded) return [line("Memuat…", DIM)];
     if (loaded.error) return wrap(loaded.error, width).map((t) => line(t, BAD));
     const { workers, clashes } = loaded;
+    const behind = workers.filter((w) => w.behind);
+    if (resuming) return resumeLines(width, behind);
+    const read = workers.find((w) => w.pane === openResult);
+    if (read) return resultLines(width, read);
     if (!workers.length) return [line("Belum ada worker.", DIM)];
+    const top = behind.length ? [button(`⟲ Lanjutkan semalam (${behind.length})`, () => { resuming = { skip: new Set() }; scroll = 0; }, WARN), gap] : [];
     const warnings = clashes.flatMap((c) => [
       ...wrap(`⚠ Tabrakan di ${c.repo}: ${c.names.join(" & ")} sama-sama mengubah repo ini.`, width).map((t) => line(t, BAD)), gap,
     ]);
-    return [...warnings, ...workers.flatMap((w) => {
+    return [...top, ...warnings, ...workers.flatMap((w) => {
       const hero = lore.heroNamed(w.name);
       const [icon, color] = STATE[w.status] ?? ["○", DIM];
-      const jump = () => {
-        // Focus moves to the worker, so this panel folds behind it.
-        active = null;
-        later(() => resize(false));
-        later(() => herdr("agent", "focus", w.pane));
-        return "moved";
-      };
+      const jump = jumpTo(w.pane);
+      // The first words of the answer, without its markdown marks.
+      const said = w.report.split("\n").map((l) => l.replace(/^[\s#>*|-]+|[*`]/g, "")).find((l) => l.trim());
       return [
         line(clip(`${icon} ${w.name}`, width), color, jump),
         line(clip(`  ${w.state} · ${w.space}`, width), DIM, jump),
         line(clip(`  ${w.info}`, width), DIM, jump),
-        line(clip(`  ${w.title}`, width), DIM, jump),
-        ...(hero ? [wikiLink(hero, `  ${t("worker.who")}`, Boolean(hero.rare) && w.name.endsWith(hero.rare!), DIM)] : []),
+        line(clip(`  ${w.task}`, width), "0", jump),
+        ...(w.time ? [line(clip(`  ${w.time}`, width), DIM, jump)] : []),
+        ...(said ? [line(clip(`  “${said}”`, width), DIM, jump), button("Lihat hasil", () => { openResult = w.pane; scroll = 0; })] : []),
+        ...(hero ? [wikiLink(hero, "  ❖ Siapa dia?", Boolean(hero.rare) && w.name.endsWith(hero.rare!), DIM)] : []),
         gap,
       ];
     })];
@@ -549,16 +605,18 @@ function ui() {
       const [{ agents }, { workspaces }]: [{ agents: Agent[] }, { workspaces: Workspace[] }] = await Promise.all([api("agent", "list"), api("workspace", "list")]);
       const spaces = new Map(workspaces.map((w) => [w.workspace_id, w.label]));
       const seen = agents.map((a) => ({ agent: a, name: a.display_agent ?? a.agent, session: sessions.read(a) }));
+      const cast = fellowship.members();
       return {
         clashes: await conflicts(seen),
-        workers: seen.map(({ agent: a, name }) => ({
+        workers: seen.map(({ agent: a, name, session }) => ({
+          ...fellowship.card(a, session, fellowship.memberOf(cast, a)),
           pane: a.pane_id,
+          program: a.agent,
           status: a.agent_status,
           name,
           state: a.tokens?.status ?? a.agent_status,
           space: spaces.get(a.workspace_id) ?? a.workspace_id,
           info: [a.agent, a.tokens?.model, a.tokens?.ctx].filter(Boolean).join(" · "),
-          title: a.terminal_title_stripped ?? a.cwd,
         })),
       };
     },
@@ -645,7 +703,7 @@ function ui() {
     if (x === FOLDED || row < 0 || row % step || row / step >= ITEMS.length) return release();
     active = active === row / step ? null : row / step;
     scroll = 0;
-    input = openNote = openDiff = wiki = vpn = fileError = musicError = null;
+    input = openNote = openDiff = wiki = vpn = openResult = resuming = fileError = musicError = null;
     deleting = false;
     data = {};
     setting.reset();
