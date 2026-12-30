@@ -1,20 +1,25 @@
 //! `menu` draws the rail; `menu --toggle` and `menu --ensure` open or close it;
 //! `menu status` is Herdr's status line; `menu wiki <key>` is a page in its own tab;
-//! `menu gandalf|review|daily|eye <note>` are the background jobs that answer a note.
+//! `menu gandalf|review|daily|eye <note>` are the background jobs that answer a note;
+//! `menu tasks` lists the open tracker tasks and `menu claude-status` is Claude Code's status line.
 #[macro_use]
 mod text;
 mod console;
 mod data;
 mod eye;
 mod fellowship;
+mod font;
 mod herdr;
 mod music;
 mod notes;
 mod proc;
 mod secrets;
 mod sessions;
+mod songs;
 mod sources;
+mod sprite;
 mod status;
+mod tasks;
 mod time;
 mod ui;
 mod wiki;
@@ -31,6 +36,11 @@ fn main() {
             Some("--usage") => status::refresh_usage(),
             _ => status::run(),
         },
+        Some("tasks") => {
+            tasks::print();
+            Ok(())
+        }
+        Some("claude-status") => status::claude_line(),
         Some("wiki") => {
             wiki::run(args.next(), args.next().as_deref() == Some("rare"));
             Ok(())

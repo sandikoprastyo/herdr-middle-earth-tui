@@ -244,6 +244,9 @@ impl Forge {
 
 #[derive(Debug, Default, Clone)]
 pub struct Task {
+    /// The ticket key, or ClickUp's custom or internal id.
+    pub id: String,
+    pub description: String,
     pub name: String,
     pub url: String,
     pub list: String,
@@ -340,6 +343,9 @@ fn jira_task(base: &str, issue: &Value) -> Task {
     let key = text(&issue["key"]);
     let time = |v: &Value| v.as_str().and_then(crate::time::parse_ms);
     Task {
+        id: key.into(),
+        // Not asked for: a board has no use for it.
+        description: String::new(),
         name: format!("{key} {}", text(&fields["summary"])),
         url: format!("{base}/browse/{key}"),
         list: text(&fields["project"]["name"]).into(),
@@ -402,7 +408,10 @@ fn clickup_task(t: &Value) -> Task {
     // ClickUp sends numbers as strings.
     let number = |v: &Value| v.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| v.as_f64());
     let time = |v: &Value| number(v).map(|n| n as i64);
+    let first = |keys: [&str; 2]| keys.iter().map(|key| text(&t[*key])).find(|v| !v.is_empty()).unwrap_or("").to_string();
     Task {
+        id: first(["custom_id", "id"]),
+        description: first(["text_content", "description"]),
         name: text(&t["name"]).into(),
         url: text(&t["url"]).into(),
         list: text(&t["list"]["name"]).into(),
