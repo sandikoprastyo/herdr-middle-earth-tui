@@ -130,7 +130,7 @@ pub fn conflicts(agents: &[(&Value, String, Option<Session>)], now: u64) -> Vec<
         .collect()
 }
 
-fn asking(screen: &str) -> bool {
+pub fn asking(screen: &str) -> bool {
     let lines: Vec<&str> = screen.lines().filter(|l| !l.trim().is_empty()).collect();
     let recent = lines[lines.len().saturating_sub(20)..].join("\n");
     Regex::new(ASKING).expect("pattern").is_match(&recent)

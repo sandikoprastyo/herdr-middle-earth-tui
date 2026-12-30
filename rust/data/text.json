@@ -122,6 +122,9 @@
   "music.formats": { "en": "Playable formats: {types}.", "id": "Format yang bisa diputar: {types}." },
   "music.noName": { "en": "The file has no name.", "id": "Nama file kosong." },
 
+  "needs.title": { "en": "NEEDS YOU ({count})", "id": "BUTUH LU ({count})" },
+  "needs.answer": { "en": "waiting for permission or an answer", "id": "menunggu izin atau jawaban" },
+  "needs.unsent": { "en": "unsent: “{words}”", "id": "belum terkirim: “{words}”" },
   "worker.none": { "en": "No workers yet.", "id": "Belum ada worker." },
   "worker.who": { "en": "❖ Who is this?", "id": "❖ Siapa dia?" },
 

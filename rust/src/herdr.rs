@@ -68,6 +68,14 @@ pub fn screen(pane: &str) -> Result<String, String> {
     }
 }
 
+/// The visible screen with its colors, to tell typed words from a placeholder.
+pub fn screen_ansi(pane: &str) -> Result<String, String> {
+    match std::env::var("HERDR_SOCKET_PATH").ok().and_then(|path| connect(&path)) {
+        Some(pipe) => Ok(text(&request(pipe, "pane.read", json!({ "pane_id": pane, "source": "visible", "format": "ansi", "strip_ansi": false }))?["read"]["text"]).into()),
+        None => run(&["pane", "read", pane, "--source", "visible", "--format", "ansi"]),
+    }
+}
+
 /// Like `call`, for reports whose CLI prints nothing worth reading.
 pub fn report(method: &str, params: Value, cli: &[&str]) -> Result<(), String> {
     match std::env::var("HERDR_SOCKET_PATH").ok().and_then(|path| connect(&path)) {

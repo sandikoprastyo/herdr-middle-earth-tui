@@ -1,6 +1,7 @@
 //! Loading, plus the Worker, Wiki and Musik views.
 use super::boards::{Board, Changes, OpenDiff, Summary};
 use super::*;
+use crate::needs::Need;
 use crate::sources::Fail;
 use crate::{data, fellowship, wiki, worker};
 use serde_json::json;
@@ -175,6 +176,19 @@ impl Ui {
             return vec![line(t!("worker.none"), DIM)];
         }
         let mut out = Vec::new();
+        let waiting: Vec<_> = board.workers.iter().filter_map(|w| Some((w, w.needs.as_ref()?))).collect();
+        if !waiting.is_empty() {
+            out.push(line(t!("needs.title", count = waiting.len()), BAD));
+            for (w, need) in waiting {
+                let (why, style) = match need {
+                    Need::Answer => (t!("needs.answer").into(), BAD),
+                    Need::Unsent(words) => (t!("needs.unsent", words = words), WARN),
+                };
+                out.push(link(clip(&format!("{} · {}", w.name, w.space), width), "1", jump(w.pane.clone())));
+                out.push(link(clip(&format!("  {why}"), width), style, jump(w.pane.clone())));
+            }
+            out.push(gap());
+        }
         if !behind.is_empty() {
             out.push(button(t!("resume.button", count = behind.len()), WARN, |ui| {
                 ui.resuming = Some(Resuming::default());

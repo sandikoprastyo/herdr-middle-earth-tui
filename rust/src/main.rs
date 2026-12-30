@@ -15,6 +15,7 @@ mod font;
 mod herdr;
 mod install;
 mod music;
+mod needs;
 mod notes;
 mod proc;
 mod report;

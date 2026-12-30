@@ -1,6 +1,7 @@
 //! The Worker view: every agent, with a click to jump to it.
 use crate::fellowship::{self, Card, Conflict};
 use crate::herdr::{self, list, text};
+use crate::needs::{self, Need};
 use crate::{sessions, status};
 use std::collections::HashMap;
 
@@ -13,6 +14,8 @@ pub struct Worker {
     pub space: String,
     pub info: String,
     pub card: Card,
+    /// Why this one waits on the person, if it does.
+    pub needs: Option<Need>,
 }
 
 #[derive(Default)]
@@ -31,9 +34,23 @@ pub fn load() -> Result<Board, String> {
         .collect();
     let (cast, now) = (fellowship::members(), status::now());
     let clashes = fellowship::conflicts(&seen, now);
+    // Every screen at once; a pane that just closed reads as empty.
+    let waiting: Vec<Option<Need>> = std::thread::scope(|s| {
+        let jobs: Vec<_> = seen
+            .iter()
+            .map(|(a, ..)| {
+                s.spawn(move || {
+                    let screen = herdr::screen_ansi(text(&a["pane_id"])).unwrap_or_default();
+                    needs::of(text(&a["agent"]), text(&a["agent_status"]), &screen, fellowship::asking)
+                })
+            })
+            .collect();
+        jobs.into_iter().map(|j| j.join().expect("screen")).collect()
+    });
     let workers = seen
         .into_iter()
-        .map(|(a, name, session)| {
+        .zip(waiting)
+        .map(|((a, name, session), needs)| {
             let tokens = &a["tokens"];
             let status = text(&a["agent_status"]);
             let space = text(&a["workspace_id"]);
@@ -46,6 +63,7 @@ pub fn load() -> Result<Board, String> {
                 space: spaces.get(space).copied().unwrap_or(space).into(),
                 info: [&a["agent"], &tokens["model"], &tokens["ctx"]].map(text).into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "),
                 card: fellowship::card(a, session.as_ref(), fellowship::member_of(&cast, a), now),
+                needs,
             }
         })
         .collect();
