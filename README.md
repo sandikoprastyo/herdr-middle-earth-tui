@@ -18,7 +18,10 @@ The **Changes** menu. Screenshots use sample projects.
 
 ## What you get
 
-- Mordor (dark) and Shire (light) colours, a character name for each agent, a realm name for each space, and notification sounds.
+- Mordor (dark) and Shire (light) colours, a character name for each agent, a realm name for each space, and notification sounds. A name stays with the agent's session, also after a restart.
+- A Windows notification when an agent finishes or needs an answer (can be turned off in Setting).
+- In **Worker**: a board with each agent's task, time and last report; a warning when two agents change the same repo; and **Lanjutkan semalam** (continue last night), which asks stalled agents to go on after you confirm, and never answers a trust or permission prompt.
+- **Sepasang mata** (second pair of eyes, off by default, spends model quota): another run checks an agent's report against its diff and puts the verdict in the Inbox.
 - A Windows Terminal profile with a backdrop.
 - A pixel icon for every character and place in the sidebar, through an icon font built at install time. Outside Windows Terminal the icons show as boxes; switch to emoji in the Settings menu.
 - A menu on the right:
@@ -31,7 +34,7 @@ The **Changes** menu. Screenshots use sample projects.
 | Summary | What needs your attention, plus **Write daily** to write your standup |
 | Files | PDF, Word, Excel and images for Gandalf to read |
 | Changes | Local changes across your repos, with diffs and review |
-| Worker | Your agents; click one to jump to it |
+| Worker | The board of your agents: task, time, last report; click one to jump to it |
 | Wiki | Stories of 21 characters and 15 places with pixel art, in the panel or in a new tab |
 | Music | Six original background loops or your own songs (mp3, wav, m4a, wma). Plays from the first launch; **Stop** is remembered. Pauses while no Herdr window is attached. Links open the official film soundtrack in your browser |
 | Settings | Choose the language, gh/glab, the Kanban source, your project folder and more |
