@@ -1,6 +1,6 @@
 # Middle-earth for the Herdr TUI
 
-A Lord of the Rings theme for the terminal version of [Herdr](https://herdr.dev), plus a clickable menu on the right side.
+A Lord of the Rings theme for the terminal version of [Herdr](https://herdr.dev), plus a clickable menu on the right side. It is one small program, `menu.exe`, written in Rust.
 
 Inspired by [herdr-middle-earth](https://github.com/joaovitorwoliveira/herdr-middle-earth) by joaovitorwoliveira, a layout for the Herdr **desktop** app. This project brings the idea to the **TUI** and reuses some of its artwork, sounds and code under the MIT license (see [NOTICE](NOTICE)). It is not affiliated with Herdr or with the original project.
 
@@ -19,9 +19,9 @@ The **Changes** menu. Screenshots use sample projects.
 ## What you get
 
 - Mordor (dark) and Shire (light) colours, a character name for each agent, a realm name for each space, and notification sounds. A name stays with the agent's session, also after a restart.
-- A Windows notification when an agent finishes or needs an answer (can be turned off in Setting).
-- In **Worker**: a board with each agent's task, time and last report; a warning when two agents change the same repo; and **Lanjutkan semalam** (continue last night), which asks stalled agents to go on after you confirm, and never answers a trust or permission prompt.
-- **Sepasang mata** (second pair of eyes, off by default, spends model quota): another run checks an agent's report against its diff and puts the verdict in the Inbox.
+- A Windows notification when an agent finishes or needs an answer (can be turned off in Settings).
+- In **Worker**: a board with each agent's task, time and last report; a warning when two agents change the same repo; and **Continue last night**, which asks stalled agents to go on after you confirm, and never answers a trust or permission prompt.
+- **Second pair of eyes** (off by default, spends model quota): another run checks an agent's report against its diff and puts the verdict in the Inbox.
 - A Windows Terminal profile with a backdrop.
 - A pixel icon for every character and place in the sidebar, through an icon font built at install time. Outside Windows Terminal the icons show as boxes; switch to emoji in the Settings menu.
 - A menu on the right:
@@ -39,27 +39,64 @@ The **Changes** menu. Screenshots use sample projects.
 | Music | Six original background loops or your own songs (mp3, wav, m4a, wma). Plays from the first launch; **Stop** is remembered. Pauses while no Herdr window is attached. Links open the official film soundtrack in your browser |
 | Settings | Choose the language, gh/glab, the Kanban source, your project folder and more |
 
+## Supported agent harnesses
+
+This menu is not an agent harness. It runs on top of Herdr, which runs your agents; the menu reads what Herdr and the agents show. You bring the agent.
+
+| Harness | Name and status | Model and context | Task and last report on the board |
+|---|---|---|---|
+| `omp` | Yes | Model and context | Yes |
+| `claude` | Yes | Model and context. The context bar needs the status line in [extras/](extras/); without it, only Claude's own low-context warning is read | Yes |
+| `agy` | Yes | Model only | No, only the terminal title |
+| `codex`, `opencode` and [others Herdr detects](https://herdr.dev/tui/docs/agents/) | Yes | Not verified: shown only if the agent's screen uses a form the menu recognises | No, only the terminal title |
+
+Model and context are read from the agent's screen, so they can lag or be missing. **Continue last night** and **Second pair of eyes** need the agent's session log, so they work for `omp` and `claude` agents. The repo collision warning and the notifications work for every agent; for agents without a log, the warning goes by the folder they run in.
+
+Some features need a particular harness:
+
+| Feature | Needs |
+|---|---|
+| Inbox, Files, Write daily, review in Changes, Second pair of eyes | `omp`, signed in: the menu runs it for you, whichever agent you work in |
+| `/fellowship` ([extras/](extras/)) | `omp` |
+| `/gandalf`, `/task` ([extras/](extras/)) | `omp` or `claude` |
+
+For agent status to be detected, install Herdr's integration for the agent you use, for example `herdr integration install claude`.
+
 ## Requirements
 
 - Windows 10/11 and Windows Terminal
-- [Herdr](https://herdr.dev) 0.9.3+, Node 22.18+ (the code is TypeScript, run directly without a build), git
+- [Herdr](https://herdr.dev) 0.9.3+ and git
 - Optional, depending on the menus you use:
-  - `omp`, signed in, for every Gandalf feature
+  - `omp`, signed in (see the table above)
   - `gh` (`gh auth login`) or `glab` (`glab auth login`)
   - a Jira or ClickUp token
   - `claude`, for the usage figures at the top right
 
 ## Install
 
+**From a release:** download `menu.exe`, open PowerShell in the folder it is in, and run:
+
+```powershell
+Unblock-File .\menu.exe
+.\menu.exe install
+```
+
+The program is not code-signed. `menu.exe.sha256` beside it in the release holds its checksum.
+
+**From source** (needs [Rust](https://rustup.rs) 1.88+):
+
 ```powershell
 git clone <repo-url>
 cd <repo-folder>
-node install.ts
+cargo build --release --manifest-path rust\Cargo.toml
+.\rust\target\release\menu.exe install
 ```
 
-To update, run `git pull`, then `node install.ts` again. Your notes, settings and caches are kept.
+The installer copies the program to `%APPDATA%\herdr\middle-earth\app`, adds the theme to Herdr's `config.toml`, installs the icon font for your user only, adds that font as a fallback in Windows Terminal, and links the menu into Herdr. Restart Windows Terminal afterwards.
 
-For agent status to be detected, install the integration for the agent you use, for example `herdr integration install claude`.
+It is safe to run again, and that is also how you update. Your notes, settings and tokens are never overwritten. In `config.toml` the `theme` and `ui` tables are replaced; your keys, terminal and other settings stay. A file of yours is copied to `*.bak-*` before it changes.
+
+Coming from the earlier TypeScript version: just run the installer. It removes the old program files and keeps your data; Node is no longer needed.
 
 ## Spaces, tabs and agents
 
@@ -84,9 +121,7 @@ Press `Ctrl+B`, release it, then the second key:
 | `Ctrl+B` then `Shift+N` | New space |
 | `Ctrl+B` then `X` | Close the pane |
 
-These are Herdr's default keys. Start `omp`, `claude`, `agy` or another agent in the new pane: it gets its own character and appears in the sidebar and the **Worker** menu. Realm names belong to spaces, character names to agents.
-
-Herdr detects many [other agents](https://herdr.dev/tui/docs/agents/) too. The model and context bar are read from the agent's screen, so some agents show only one of them, or neither.
+These are Herdr's default keys. Start an agent in the new pane: it gets its own character and appears in the sidebar and the **Worker** menu. Realm names belong to spaces, character names to agents.
 
 ## First-time setup
 
@@ -107,31 +142,35 @@ JIRA_API_TOKEN=...
 ## Data and privacy
 
 - All settings, notes and uploaded files live in `%APPDATA%\herdr\middle-earth`, outside this repo.
-- Inbox, Files, Write daily and review **send their content to the model** that `omp` uses. Do not include confidential data without permission. Review skips files such as `.env` and keys, but secrets written inside code are still sent.
+- Inbox, Files, Write daily, review and Second pair of eyes **send their content to the model** that `omp` uses. Do not include confidential data without permission. Reviews skip files such as `.env` and keys, and files whose changes look like they hold a token or private key, but a plain password written in code is still sent.
 - The VPN script runs only after you confirm in the menu and accept the Administrator prompt.
 
 ## Uninstall
 
 ```powershell
-herdr plugin unlink middle-earth
+& "$env:APPDATA\herdr\middle-earth\app\menu.exe" uninstall
 ```
 
-Then restore `%APPDATA%\herdr\config.toml` from its `.bak-*` file and delete `%APPDATA%\herdr\middle-earth`.
+This unlinks the menu, removes the theme from `config.toml`, the font, the Windows Terminal profile and the program. Your notes, settings, tokens and songs stay in `%APPDATA%\herdr\middle-earth`; delete that folder to remove them too. The `*.bak-*` files beside `config.toml` hold your earlier theme. A running program cannot delete itself, so one copy is left in `%TEMP%`.
 
 ## Development
 
-All code is in `install.ts` and `src/*.ts`. Check the types before committing:
+The program is in `rust/`. The texts people see, the wiki, the sprites and two PowerShell helpers are in `rust/data/`; the theme, backdrop and sounds are in `assets/`. All of it is built into `menu.exe`.
 
 ```powershell
-pnpm install
-pnpm typecheck
+cd rust
+cargo test
+cargo build --release
 ```
 
-Text people see goes in `src/text.json`, one key with both languages; the wiki's text is in `src/lore.json`. The TypeScript and Rust menus read the same files, so a missing key or language fails `pnpm typecheck` or `cargo build`.
+Text goes in `rust/data/text.json`, one key with both languages; a missing key or language fails the build. To try the installer without touching your own setup, point `APPDATA` and `LOCALAPPDATA` at empty folders and run `menu install --no-herdr --no-font` (`--no-font` leaves the registry alone).
+
+A pushed tag such as `v1.0.0` makes GitHub Actions build `menu.exe` and publish it as a release.
 
 ## Credits and disclaimer
 
 - [Herdr](https://herdr.dev), the terminal workspace manager this plugin runs on.
 - [herdr-middle-earth](https://github.com/joaovitorwoliveira/herdr-middle-earth) by joaovitorwoliveira, the original idea and the source of the assets listed in [NOTICE](NOTICE).
+- The Rust crates built into the program, listed in [NOTICE](NOTICE) with their licences in [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt).
 
 This is an unofficial, non-commercial fan project. The Lord of the Rings names and characters belong to their respective rights holders, who have not endorsed it.

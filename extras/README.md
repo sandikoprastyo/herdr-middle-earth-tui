@@ -1,21 +1,20 @@
 # Extras: agent commands and status line
 
-Optional add-ons for Claude Code and `omp` inside Herdr. `install.ts` does not install them; copy the files you want by hand.
+Optional add-ons for Claude Code and `omp` inside Herdr. The installer does not add them; copy the files you want by hand.
 
 | File | What it does |
 |---|---|
 | `claude/commands/gandalf.md`, `omp/commands/gandalf.md` | `/gandalf`: turns a short request into a brief and hands it to a resting agent |
 | `claude/commands/task.md`, `omp/commands/task.md` | `/task`: starts an agent on a ClickUp/Jira task in its own git worktree |
-| `omp/extensions/fellowship.ts` | `/fellowship` (`omp` only): lists the agents, then jumps to one or hands it a task |
-| `claude/statusline.js` | Claude Code status line with model and context use, which the Herdr sidebar reads |
+| `omp/extensions/fellowship.ts` | `/fellowship` (`omp` only): lists the agents, then jumps to one or hands it a task. `omp` runs it itself |
 
-The commands reply in the language you write in.
+The commands reply in the language you write in. The Claude Code status line is part of the program (`menu claude-status`), so there is no file to copy for it.
 
 ## Requirements
 
-- Windows, [Herdr](https://herdr.dev) and Node. The commands only work inside Herdr.
-- `/gandalf` and `/task` keep their files under `%APPDATA%\herdr\middle-earth`, so install the theme first (`node install.ts` in the repository root).
-- `/task` also needs a tracker and a project folder, both set in the menu's Setting.
+- Windows and [Herdr](https://herdr.dev). The commands only work inside Herdr.
+- The theme installed first (`menu.exe install`, see the main README): `/gandalf` and `/task` keep their files under `%APPDATA%\herdr\middle-earth`, and `/task` asks the installed program for your tasks.
+- `/task` also needs a tracker and a project folder, both set in the menu's Settings.
 
 ## Install
 
@@ -26,15 +25,14 @@ Claude Code:
 ```powershell
 New-Item -ItemType Directory -Force "$HOME\.claude\commands"
 Copy-Item claude\commands\*.md "$HOME\.claude\commands\"
-Copy-Item claude\statusline.js "$HOME\.claude\"
 ```
 
-For the status line, add this to `~/.claude/settings.json`, with your own user name in the path:
+For the status line, which shows the model and context use the Herdr sidebar reads, add this to `~/.claude/settings.json`, with your own user name in the path:
 
 ```json
 "statusLine": {
   "type": "command",
-  "command": "node \"C:/Users/<you>/.claude/statusline.js\""
+  "command": "\"C:/Users/<you>/AppData/Roaming/herdr/middle-earth/app/menu.exe\" claude-status"
 }
 ```
 
