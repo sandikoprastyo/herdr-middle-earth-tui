@@ -17,7 +17,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// The parts of the status line: an agent status and its text.
 const LINE: [(&str, usize); 4] = [("blocked", index("line.blocked")), ("done", index("line.done")), ("working", index("line.working")), ("idle", index("line.idle"))];
 
-fn now() -> u64 {
+pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
@@ -35,13 +35,74 @@ fn pool() -> Vec<&'static Entry> {
     data::heroes().iter().filter(|h| h.key != "gandalf" && !h.reserved).collect()
 }
 
-fn cast(used: &[String]) -> Value {
-    let count = |name: &str| used.iter().filter(|u| *u == name).count();
+// Sessions that are gone are remembered, newest first, so they keep their name when resumed.
+const REMEMBERED: usize = 200;
+
+/// A name belongs to the agent's session, so it survives a new terminal (src/cast.ts).
+pub fn key_of(agent: &Value) -> &str {
+    agent["agent_session"]["value"].as_str().filter(|v| !v.is_empty()).unwrap_or_else(|| text(&agent["terminal_id"]))
+}
+
+fn cast_member(cast: &mut Map<String, Value>, agent: &Value, alive: &HashSet<&str>, at: u64) {
+    let key = key_of(agent);
+    let terminal = text(&agent["terminal_id"]);
     let pool = pool();
-    let fewest = pool.iter().map(|h| count(&h.name)).min().unwrap_or(0);
-    let free: Vec<_> = pool.iter().filter(|h| count(&h.name) == fewest).collect();
-    let hero = free[random() as usize % free.len()];
-    json!({ "hero": hero.name, "rare": random() % 10 == 0 })
+    let mut member = cast.get(key).cloned();
+    match &mut member {
+        None => {
+            // The session showed up late, or the pane started a new one: the terminal keeps its hero.
+            let previous = cast
+                .iter()
+                .filter(|(k, m)| !alive.contains(k.as_str()) && (*k == terminal || m["terminal"].as_str() == Some(terminal)))
+                .max_by_key(|(_, m)| m["seen"].as_u64().unwrap_or(0))
+                .map(|(k, m)| (k.clone(), m.clone()));
+            if let Some((old, mut previous)) = previous {
+                if old == terminal {
+                    cast.remove(terminal);
+                }
+                if let Some(fields) = previous.as_object_mut() {
+                    fields.remove("restored");
+                }
+                member = Some(previous);
+            }
+        }
+        Some(known) => {
+            if known["terminal"].as_str().is_some_and(|t| t != terminal) {
+                known["restored"] = json!(at);
+            }
+        }
+    }
+    let mut member = member.filter(|m| pool.iter().any(|h| h.name == text(&m["hero"]))).unwrap_or_else(|| {
+        // Fewest first, counting only the agents here now.
+        let used: Vec<&str> = alive.iter().filter_map(|k| cast.get(*k)?["hero"].as_str()).collect();
+        let count = |name: &str| used.iter().filter(|u| **u == name).count();
+        let fewest = pool.iter().map(|h| count(&h.name)).min().unwrap_or(0);
+        let free: Vec<_> = pool.iter().filter(|h| count(&h.name) == fewest).collect();
+        json!({ "hero": free[random() as usize % free.len()].name, "rare": random() % 10 == 0 })
+    });
+    member["terminal"] = json!(terminal);
+    member["seen"] = json!(at);
+    cast.insert(key.into(), member);
+    let mut gone: Vec<(u64, String)> = cast.iter().filter(|(k, _)| !alive.contains(k.as_str())).map(|(k, m)| (m["seen"].as_u64().unwrap_or(0), k.clone())).collect();
+    gone.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, k) in gone.into_iter().skip(REMEMBERED) {
+        cast.remove(&k);
+    }
+}
+
+/// A silent Windows notification, the same script src/toast.ts runs.
+fn toast(title: &str, body: &str) -> Result<(), String> {
+    Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", include_str!("../../src/toast.ps1")])
+        .env("HME_TITLE", title)
+        .env("HME_BODY", body)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map(drop)
+        .map_err(|e| format!("powershell: {e}"))
 }
 
 // Statuslines sit at the bottom, so only the last lines count, newest first.
@@ -162,20 +223,31 @@ pub fn run() -> Result<(), String> {
     let state_file = dir.join("state.json");
     let mut state = data::read_json(&state_file).filter(Value::is_object).unwrap_or_else(|| json!({}));
     let mut members: Map<String, Value> = state["cast"].as_object().cloned().unwrap_or_default();
-    let alive: HashSet<&str> = agents.iter().map(|a| text(&a["terminal_id"])).collect();
-    members.retain(|id, _| alive.contains(id.as_str()));
+    let alive: HashSet<&str> = agents.iter().map(key_of).collect();
+    let notify = data::read_json(&dir.join("config.json")).is_none_or(|c| c["notify"].as_bool().unwrap_or(true));
+    let mut toasts = Vec::new();
 
     for agent in agents {
-        let id = text(&agent["terminal_id"]).to_string();
-        if !members.get(&id).is_some_and(|m| pool().iter().any(|h| h.name == text(&m["hero"]))) {
-            let used: Vec<String> = members.values().map(|m| text(&m["hero"]).to_string()).collect();
-            members.insert(id.clone(), cast(&used));
-        }
-        let member = members.get_mut(&id).expect("just cast");
+        cast_member(&mut members, agent, &alive, now());
+        let member = members.get_mut(key_of(agent)).expect("just cast");
         let status = text(&agent["agent_status"]);
-        if member["status"].as_str() != Some(status) {
+        let before = member["status"].as_str().map(String::from);
+        if before.as_deref() != Some(status) {
             member["status"] = json!(status);
             member["since"] = json!(now());
+        }
+        // Nothing is announced for an agent seen for the first time.
+        let Some(before) = before else { continue };
+        let blocked = status == "blocked" && before != "blocked";
+        // "idle" after blocked means I answered it myself; "done" means it finished unseen.
+        let finished = (before == "working" && (status == "done" || status == "idle")) || (before == "blocked" && status == "done");
+        if notify && (blocked || finished) {
+            let rare = member["rare"].as_bool().unwrap_or(false);
+            let hero = text(&member["hero"]);
+            let who = pool().into_iter().find(|h| h.name == hero).and_then(|h| h.rare.as_deref().filter(|_| rare)).unwrap_or(hero);
+            let title = format!("{who} {}", if blocked { "butuh jawaban lu" } else { "selesai" });
+            let body = agent["terminal_title_stripped"].as_str().or(agent["cwd"].as_str()).unwrap_or_else(|| text(&agent["agent"]));
+            toasts.push((title, body));
         }
     }
 
@@ -195,8 +267,11 @@ pub fn run() -> Result<(), String> {
     // A pane can close between the listing and the report; the rest must still go through.
     std::thread::scope(|s| {
         let mut jobs = Vec::new();
+        for (title, body) in &toasts {
+            jobs.push(s.spawn(move || toast(title, body)));
+        }
         for agent in agents {
-            let member = &members[text(&agent["terminal_id"])];
+            let member = &members[key_of(agent)];
             jobs.push(s.spawn(move || update_agent(agent, member, pixels)));
         }
         for (id, label) in &realm_reports {

@@ -1,9 +1,9 @@
 //! The clickable rail: folded it is a column of items; a click widens it into a panel.
 use crate::herdr::{self, layout_of, list, text};
 use crate::text::{self, index};
-use crate::{console, data, music, wiki, worker};
+use crate::{console, data, fellowship, music, wiki, worker};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -28,6 +28,13 @@ const GOOD: &str = "38;2;143;160;90";
 #[derive(Clone)]
 enum Act {
     Jump(String),
+    /// Read a worker's last report, or go back to the board.
+    Report(Option<String>),
+    /// Open or close the "Lanjutkan semalam" list.
+    Resume(bool),
+    /// Tick or untick a worker in that list.
+    Skip(String),
+    GoOn,
     /// Show a wiki page: entry key and whether it is the rare edition.
     Wiki(&'static str, bool),
     WikiBack,
@@ -52,7 +59,8 @@ fn line(text: impl Into<String>, style: &'static str) -> Line {
 
 enum Event {
     Input(String),
-    Workers(Result<Vec<worker::Worker>, String>),
+    Workers(Result<worker::Board, String>),
+    Resumed(Vec<String>),
     Present(Vec<String>),
     Picked(Result<String, String>),
     Closed,
@@ -170,12 +178,34 @@ fn work(pane: String, jobs: Receiver<Job>) {
     }
 }
 
+/// "Lanjutkan semalam": first the list to confirm, then what happened to each.
+#[derive(Default)]
+struct Resuming {
+    skip: HashSet<String>,
+    results: Option<Vec<String>>,
+}
+
+fn ready(worker: &worker::Worker) -> bool {
+    worker.status == "idle" || worker.status == "done"
+}
+
+/// The first words of an answer, without its markdown marks.
+fn first_words(report: &str) -> Option<String> {
+    report
+        .lines()
+        .map(|l| l.trim_start_matches(|c: char| c.is_whitespace() || "#>*|-".contains(c)).replace(['*', '`'], ""))
+        .find(|l| !l.trim().is_empty())
+}
+
 struct Ui {
     active: Option<usize>,
     scroll: usize,
     step: usize,
     rows: HashMap<usize, Act>,
-    workers: Option<Result<Vec<worker::Worker>, String>>,
+    board: Option<Result<worker::Board, String>>,
+    /// Pane of the worker whose report is being read.
+    report: Option<String>,
+    resuming: Option<Resuming>,
     size: (usize, usize),
     page: Option<(&'static str, bool)>,
     present: Vec<String>,
@@ -269,15 +299,71 @@ impl Ui {
         out
     }
 
+    fn resume_lines(&self, width: usize, resuming: &Resuming, behind: &[&worker::Worker]) -> Vec<Line> {
+        let button = |label: String, act, style| Line { text: format!("[ {label} ]"), style, act: Some(act) };
+        if let Some(results) = &resuming.results {
+            let mut out: Vec<Line> = results.iter().flat_map(|r| wrap(r, width).into_iter().map(|t| line(t, if r.starts_with('✓') { GOOD } else { WARN }))).collect();
+            out.extend([Line::default(), button("Tutup".into(), Act::Resume(false), DIM)]);
+            return out;
+        }
+        let mut out = vec![line("LANJUTKAN SEMALAM", ACCENT)];
+        out.extend(wrap("Tiap yang dicentang disuruh meneruskan tugas terakhirnya. Klik untuk centang.", width).into_iter().map(|t| line(t, DIM)));
+        out.push(Line::default());
+        let mut chosen = 0;
+        for w in behind {
+            let picked = !resuming.skip.contains(&w.pane);
+            let can = ready(w);
+            chosen += usize::from(can && picked);
+            let act = if can { Act::Skip(w.pane.clone()) } else { Act::Jump(w.pane.clone()) };
+            let row = |text: String, style| Line { text: clip(&text, width), style, act: Some(act.clone()) };
+            let (mark, style) = if !can { ("!", BAD) } else if picked { ("●", GOOD) } else { ("○", DIM) };
+            out.push(row(format!("{mark} {} · {}", w.name, w.program), style));
+            out.push(row(format!("  {}", w.card.task), DIM));
+            if !can {
+                out.push(row("  menunggu jawaban lu: klik, jawab sendiri".into(), BAD));
+            }
+            out.push(Line::default());
+        }
+        if chosen > 0 {
+            out.push(button(format!("Ya, lanjutkan ({chosen})"), Act::GoOn, GOOD));
+        }
+        out.push(button("Batal".into(), Act::Resume(false), DIM));
+        out
+    }
+
     fn worker_lines(&self, width: usize) -> Vec<Line> {
-        let workers = match &self.workers {
-            None => return vec![line(t!("common.loading"), DIM)],
+        let board = match &self.board {
+            None => return vec![line("Memuat…", DIM)],
             Some(Err(error)) => return wrap(error, width).into_iter().map(|t| line(t, BAD)).collect(),
-            Some(Ok(workers)) if workers.is_empty() => return vec![line(t!("worker.none"), DIM)],
-            Some(Ok(workers)) => workers,
+            Some(Ok(board)) => board,
         };
+        let behind: Vec<_> = board.workers.iter().filter(|w| w.card.behind).collect();
+        if let Some(resuming) = &self.resuming {
+            return self.resume_lines(width, resuming, &behind);
+        }
+        let button = |label: String, act, style| Line { text: format!("[ {label} ]"), style, act: Some(act) };
+        if let Some(w) = self.report.as_ref().and_then(|pane| board.workers.iter().find(|w| &w.pane == pane)) {
+            let mut out = vec![button("‹ Semua".into(), Act::Report(None), DIM), Line::default(), line(clip(&w.name, width), ACCENT)];
+            out.extend(wrap(&w.card.task, width).into_iter().map(|t| line(t, "1")));
+            out.extend([line(clip(&w.card.time, width), DIM), Line::default()]);
+            let report = if w.card.report.is_empty() { "Belum ada laporan." } else { &w.card.report };
+            out.extend(wrap(report, width).into_iter().map(|t| line(t, "0")));
+            out.extend([Line::default(), button("Buka pane".into(), Act::Jump(w.pane.clone()), ACCENT)]);
+            return out;
+        }
+        if board.workers.is_empty() {
+            return vec![line("Belum ada worker.", DIM)];
+        }
         let mut out = Vec::new();
-        for w in workers {
+        if !behind.is_empty() {
+            out.extend([button(format!("⟲ Lanjutkan semalam ({})", behind.len()), Act::Resume(true), WARN), Line::default()]);
+        }
+        for clash in &board.clashes {
+            let warning = format!("⚠ Tabrakan di {}: {} sama-sama mengubah repo ini.", clash.repo, clash.names.join(" & "));
+            out.extend(wrap(&warning, width).into_iter().map(|t| line(t, BAD)));
+            out.push(Line::default());
+        }
+        for w in &board.workers {
             let (icon, color) = match w.status.as_str() {
                 "working" => ("●", WARN),
                 "blocked" => ("!", BAD),
@@ -288,7 +374,14 @@ impl Ui {
             out.push(jump(format!("{icon} {}", w.name), color));
             out.push(jump(format!("  {} · {}", w.state, w.space), DIM));
             out.push(jump(format!("  {}", w.info), DIM));
-            out.push(jump(format!("  {}", w.title), DIM));
+            out.push(jump(format!("  {}", w.card.task), "0"));
+            if !w.card.time.is_empty() {
+                out.push(jump(format!("  {}", w.card.time), DIM));
+            }
+            if let Some(said) = first_words(&w.card.report) {
+                out.push(jump(format!("  “{said}”"), DIM));
+                out.push(button("Lihat hasil".into(), Act::Report(Some(w.pane.clone())), ACCENT));
+            }
             if let Some(hero) = data::hero_named(&w.name) {
                 let rare = hero.rare.as_ref().is_some_and(|r| w.name.ends_with(r.as_str()));
                 out.push(Line { text: format!("  {}", t!("worker.who")), style: DIM, act: Some(Act::Wiki(&hero.key, rare)) });
@@ -355,13 +448,39 @@ impl Ui {
     fn open(&mut self, item: Option<usize>) {
         self.active = item;
         self.scroll = 0;
-        self.workers = None;
+        self.board = None;
+        self.report = None;
+        self.resuming = None;
         self.page = None;
         self.present.clear();
         self.music_error = None;
         self.draw();
         self.load();
         let _ = self.jobs.send(Job::Resize(item.is_some()));
+    }
+
+    fn go_on(&mut self) {
+        let (Some(resuming), Some(Ok(board))) = (&mut self.resuming, &self.board) else { return };
+        let chosen: Vec<(String, String)> = board
+            .workers
+            .iter()
+            .filter(|w| w.card.behind && ready(w) && !resuming.skip.contains(&w.pane))
+            .map(|w| (w.pane.clone(), w.name.clone()))
+            .collect();
+        resuming.results = Some(vec!["Mengirim…".into()]);
+        let events = self.events.clone();
+        // One at a time: each is checked right before its message goes in.
+        thread::spawn(move || {
+            let results = chosen
+                .into_iter()
+                .map(|(pane, name)| match fellowship::resume(&pane) {
+                    Ok(None) => format!("✓ {name}: disuruh lanjut"),
+                    Ok(Some(why)) => format!("– {name}: dilewati, {why}"),
+                    Err(error) => format!("– {name}: dilewati, {error}"),
+                })
+                .collect();
+            let _ = events.send(Event::Resumed(results));
+        });
     }
 
     fn click(&mut self, x: usize, y: usize) {
@@ -374,6 +493,28 @@ impl Ui {
                     let _ = self.jobs.send(Job::FocusAgent(agent));
                     self.draw();
                     return;
+                }
+                Some(Act::Report(pane)) => {
+                    self.report = pane;
+                    self.scroll = 0;
+                    self.draw();
+                }
+                Some(Act::Resume(open)) => {
+                    self.resuming = open.then(Resuming::default);
+                    self.scroll = 0;
+                    self.draw();
+                }
+                Some(Act::Skip(pane)) => {
+                    if let Some(resuming) = &mut self.resuming
+                        && !resuming.skip.remove(&pane)
+                    {
+                        resuming.skip.insert(pane);
+                    }
+                    self.draw();
+                }
+                Some(Act::GoOn) => {
+                    self.go_on();
+                    self.draw();
                 }
                 Some(Act::Wiki(key, rare)) => {
                     if self.active != Some(WIKI) {
@@ -461,7 +602,7 @@ pub fn run() {
     });
 
     let size = console::size().unwrap_or((FOLDED, 24));
-    let mut ui = Ui { active: None, scroll: 0, step: 2, rows: HashMap::new(), workers: None, size, page: None, present: Vec::new(), music_error: None, jobs, events };
+    let mut ui = Ui { active: None, scroll: 0, step: 2, rows: HashMap::new(), board: None, report: None, resuming: None, size, page: None, present: Vec::new(), music_error: None, jobs, events };
     ui.draw();
     let _ = ui.jobs.send(Job::Resize(false));
     music::start(); // resume after a reboot if it was left on
@@ -471,8 +612,14 @@ pub fn run() {
     loop {
         match inbox.recv_timeout(Duration::from_millis(200)) {
             Ok(Event::Input(chunk)) => ui.input(&chunk),
-            Ok(Event::Workers(workers)) => {
-                ui.workers = Some(workers);
+            Ok(Event::Workers(board)) => {
+                ui.board = Some(board);
+                ui.draw();
+            }
+            Ok(Event::Resumed(results)) => {
+                if let Some(resuming) = &mut ui.resuming {
+                    resuming.results = Some(results);
+                }
                 ui.draw();
             }
             Ok(Event::Present(names)) => {

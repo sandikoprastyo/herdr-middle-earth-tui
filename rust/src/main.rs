@@ -4,8 +4,10 @@
 mod text;
 mod console;
 mod data;
+mod fellowship;
 mod herdr;
 mod music;
+mod sessions;
 mod status;
 mod ui;
 mod wiki;
