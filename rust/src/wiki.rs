@@ -181,19 +181,12 @@ pub fn run(key: Option<String>, rare: bool) {
 
 #[cfg(test)]
 mod tests {
-    /// PAGE_CASES points at [key, rare, width, lines] produced by the TS page().
     #[test]
-    fn draws_pages_like_wikipage_ts() {
-        let Ok(file) = std::env::var("PAGE_CASES") else { return };
-        // The language the cases were made in: "en" (default) or "id".
-        crate::text::set(usize::from(std::env::var("PAGE_LANG").is_ok_and(|v| v == "id")));
-        let cases = crate::data::read_json(std::path::Path::new(&file)).expect("cases");
-        for case in cases.as_array().expect("list") {
-            let (key, rare, width) = (case[0].as_str().unwrap(), case[1].as_bool().unwrap(), case[2].as_u64().unwrap() as usize);
-            let lines = super::page(key, rare, width, true);
-            let expected: Vec<&str> = case[3].as_array().unwrap().iter().map(|l| l.as_str().unwrap()).collect();
-            assert_eq!(lines, expected, "{key} rare={rare} width={width}");
+    fn draws_every_page() {
+        for entry in crate::data::heroes().iter().chain(crate::data::realms()) {
+            let lines = super::page(&entry.key, false, 100, false);
+            assert!(lines.len() > 10, "{}", entry.key);
+            assert!(lines.iter().any(|l| l.contains('▀') || l.contains('▄')), "{} has no drawing", entry.key);
         }
-        println!("{} pages", cases.as_array().unwrap().len());
     }
 }

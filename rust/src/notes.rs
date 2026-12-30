@@ -1,4 +1,4 @@
-//! Inbox notes and Gandalf, the same files as src/gandalf.ts. A note is one markdown file of
+//! Inbox notes and Gandalf. A note is one markdown file of
 //! "## Lu" / "## Gandalf" turns. Gandalf runs through omp with every tool off.
 use crate::{data, proc, time};
 use regex_lite::Regex;

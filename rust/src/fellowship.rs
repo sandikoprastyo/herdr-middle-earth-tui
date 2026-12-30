@@ -1,5 +1,4 @@
 //! The Fellowship board, the repo collision guard and "Lanjutkan semalam".
-//! Mirrors src/fellowship.ts and src/conflicts.ts.
 use crate::herdr::{self, list, text};
 use crate::sessions::Session;
 use crate::{data, status};

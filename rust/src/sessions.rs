@@ -1,5 +1,5 @@
 //! What an agent has been doing, read from the session log its program writes (omp and claude).
-//! Read only, and only what was appended since the last look. Mirrors src/sessions.ts.
+//! Read only, and only what was appended since the last look.
 use crate::herdr::{list, text};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -60,7 +60,7 @@ fn millis(stamp: &str) -> u64 {
     ((((days * 24 + h) * 60 + min) * 60 + s) * 1000 + fraction).max(0) as u64
 }
 
-/// Like Node's path.resolve: joined to `base` when relative, without "." and "..".
+/// `file` joined to `base` when relative, without "." and "..".
 fn resolve(base: &Path, file: &str) -> PathBuf {
     let mut out = PathBuf::new();
     for part in base.join(file).components() {

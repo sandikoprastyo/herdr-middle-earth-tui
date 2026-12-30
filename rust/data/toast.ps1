@@ -1,4 +1,4 @@
-# A silent Windows notification of HME_TITLE and HME_BODY, shared by the TS and Rust status lines.
+# A silent Windows notification of HME_TITLE and HME_BODY.
 # Silent: Herdr already plays its own sound. The texts come through the environment, so nothing
 # an agent wrote is ever parsed as script.
 $null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]

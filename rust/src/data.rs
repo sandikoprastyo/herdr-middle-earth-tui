@@ -1,11 +1,11 @@
-//! Characters, places, icons and the per-machine settings, read the way the TS version reads them.
+//! Characters, places, icons and the per-machine settings.
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
-/// The same file src/lore.ts imports.
+/// The wiki: names, emoji and both languages of every character and place.
 static LORE: LazyLock<(Vec<Entry>, Vec<Entry>)> = LazyLock::new(|| {
-    let lore: Value = serde_json::from_str(include_str!("../../src/lore.json")).expect("lore.json");
+    let lore: Value = serde_json::from_str(include_str!("../data/lore.json")).expect("lore.json");
     let entries = |key: &str| lore[key].as_array().expect("lore list").iter().map(Entry::new).collect();
     (entries("heroes"), entries("realms"))
 });
@@ -114,7 +114,7 @@ pub fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default())
 }
 
-/// config.json over the defaults, as src/config.ts merges them.
+/// config.json over the defaults.
 pub struct Config {
     pub language: String,
     pub workspace: String,
@@ -247,7 +247,7 @@ mod tests {
     }
 
     #[test]
-    fn icons_and_names_match_icons_ts() {
+    fn numbers_icons_and_finds_names() {
         let sam = find("sam").unwrap();
         assert_eq!(icon(sam, true, true), "\u{ee0e}\u{ee0f}");
         assert_eq!(icon(find("shire").unwrap(), false, true), "\u{ee80}\u{ee81}");

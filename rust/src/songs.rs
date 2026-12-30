@@ -233,7 +233,7 @@ mod tests {
 
     #[test]
     fn every_built_in_song_of_the_list_is_made() {
-        let list: serde_json::Value = serde_json::from_str(include_str!("../../src/songs.json")).unwrap();
+        let list: serde_json::Value = serde_json::from_str(include_str!("../data/songs.json")).unwrap();
         let listed: Vec<&str> = list["builtIn"].as_array().unwrap().iter().filter_map(|s| s["file"].as_str()).collect();
         let mut made: Vec<&str> = SONGS.iter().map(|s| s.file).collect();
         made.sort();

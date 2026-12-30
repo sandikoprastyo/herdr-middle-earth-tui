@@ -1,4 +1,4 @@
-//! Every string people see, from src/text.json, shared with the TS version. `t!` looks its key up
+//! Every string people see, from data/text.json. `t!` looks its key up
 //! while compiling, so a key that doesn't exist fails `cargo build`.
 use crate::data;
 use std::fmt::Display;
@@ -47,7 +47,7 @@ pub const fn index(key: &str) -> usize {
         }
         i += 1;
     }
-    panic!("no such key in src/text.json");
+    panic!("no such key in data/text.json");
 }
 
 pub fn at(index: usize) -> &'static str {

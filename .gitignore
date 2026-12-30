@@ -6,7 +6,5 @@ files/
 review/
 state.json
 usage.json
-node_modules/
 
-# rust
 rust/target/

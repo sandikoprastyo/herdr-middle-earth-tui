@@ -1,6 +1,6 @@
 //! "Sepasang mata": when an agent finishes a turn that changed files, a second run checks its
 //! report against the diff and leaves the verdict in the Inbox. Off unless chosen: it spends
-//! quota. Mirrors src/eye.ts.
+//! quota.
 use crate::sessions::{self, Session};
 use crate::{data, fellowship, notes, secrets, work};
 use serde_json::{Value, json};

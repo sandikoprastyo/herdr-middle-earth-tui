@@ -1,11 +1,11 @@
-//! Embeds the pixel sprites, so the binary needs no files beside it, and turns src/text.json
+//! Embeds the pixel sprites, so the binary needs no files beside it, and turns data/text.json
 //! into the table behind `t!`. A text missing a language fails the build.
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::{env, fs, path::Path};
 
 fn main() {
-    let src = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("../src");
+    let src = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("data");
     let out = env::var("OUT_DIR").unwrap();
     sprites(&src.join("sprites"), &Path::new(&out).join("sprites.rs"));
 

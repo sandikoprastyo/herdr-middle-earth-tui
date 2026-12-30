@@ -1,5 +1,5 @@
 //! `menu status`: Herdr runs it every few seconds. It casts a hero on each agent, reports the
-//! sidebar tokens and prints the status line. Same state.json and usage.json as src/status.ts.
+//! sidebar tokens and prints the status line. What it remembers is in state.json and usage.json.
 use crate::data::{self, Entry};
 use crate::eye;
 use crate::herdr::{self, list, text};
@@ -39,7 +39,7 @@ fn pool() -> Vec<&'static Entry> {
 // Sessions that are gone are remembered, newest first, so they keep their name when resumed.
 const REMEMBERED: usize = 200;
 
-/// A name belongs to the agent's session, so it survives a new terminal (src/cast.ts).
+/// A name belongs to the agent's session, so it survives a new terminal.
 pub fn key_of(agent: &Value) -> &str {
     agent["agent_session"]["value"].as_str().filter(|v| !v.is_empty()).unwrap_or_else(|| text(&agent["terminal_id"]))
 }
@@ -102,10 +102,10 @@ fn toast_body(place: &str, title: &str) -> String {
     [realm, task].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
-/// A silent Windows notification, the same script src/toast.ts runs.
+/// A silent Windows notification.
 fn toast(title: &str, body: &str) -> Result<(), String> {
     Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", include_str!("../../src/toast.ps1")])
+        .args(["-NoProfile", "-NonInteractive", "-Command", include_str!("../data/toast.ps1")])
         .env("HME_TITLE", title)
         .env("HME_BODY", body)
         .stdin(Stdio::null())
@@ -414,15 +414,16 @@ mod tests {
         assert_eq!(toast_body("🌿 Shire", "Fix the client/server login"), "Shire · Fix the client/server login");
     }
 
-    /// PARSE_CASES points at [screen, model, ctx] triples produced by the TS parser.
     #[test]
-    fn parses_screens_like_status_ts() {
-        let Ok(file) = std::env::var("PARSE_CASES") else { return };
-        let cases = data::read_json(Path::new(&file)).expect("cases");
-        for case in list(&cases) {
-            let (model, ctx) = parse_screen(text(&case[0]));
-            assert_eq!((model.as_deref(), ctx.map(u64::from)), (case[1].as_str(), case[2].as_u64()), "{}", case[0]);
-        }
-        println!("{} cases", list(&cases).len());
+    fn reads_model_and_context_off_a_screen() {
+        let read = |screen: &str| {
+            let (model, ctx) = parse_screen(screen);
+            (model.unwrap_or_default(), ctx)
+        };
+        assert_eq!(read("Opus 5.6 · ctx 42%"), ("Opus 5.6".into(), Some(42)));
+        assert_eq!(read("gpt-6-codex  73% context left"), ("gpt-6-codex".into(), Some(27)));
+        assert_eq!(read("Gemini 3.5 Pro (High)"), ("Gemini 3.5 Pro".into(), None));
+        assert_eq!(read("Context left until auto-compact: 8%"), (String::new(), Some(92)));
+        assert_eq!(read("$ ls\n"), (String::new(), None));
     }
 }
