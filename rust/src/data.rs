@@ -1,5 +1,5 @@
 //! Characters, places, icons and the per-machine settings, read the way the TS version reads them.
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
@@ -95,11 +95,105 @@ pub fn read_json(path: &std::path::Path) -> Option<Value> {
 
 /// Whether Setting has Indonesian chosen; English otherwise.
 pub fn indonesian() -> bool {
-    read_json(&dir().join("config.json")).is_some_and(|c| c["language"] == "id")
+    config().language == "id"
+}
+
+pub fn home() -> PathBuf {
+    PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default())
+}
+
+/// config.json over the defaults, as src/config.ts merges them.
+pub struct Config {
+    pub language: String,
+    pub workspace: String,
+    pub forge: String,
+    pub gitlab_host: String,
+    pub kanban: String,
+    pub jira_url: String,
+    pub jira_email: String,
+    pub ticket_prefix: String,
+    pub notes_dir: String,
+    pub vpn_script: String,
+    pub editor: String,
+    pub pixel_icons: bool,
+    pub notify: bool,
+    pub second_eye: bool,
+}
+
+fn merged() -> Map<String, Value> {
+    let mut all = Map::new();
+    for key in ["forge", "gitlabHost", "kanban", "jiraUrl", "jiraEmail", "ticketPrefix", "notesDir", "vpnScript", "editor"] {
+        all.insert(key.into(), json!(""));
+    }
+    all.insert("workspace".into(), json!(home().join("Documents").to_string_lossy()));
+    all.insert("language".into(), json!("en"));
+    all.insert("pixelIcons".into(), json!(false));
+    all.insert("notify".into(), json!(true));
+    all.insert("secondEye".into(), json!(false));
+    if let Some(Value::Object(saved)) = read_json(&dir().join("config.json")) {
+        all.extend(saved);
+    }
+    all
+}
+
+pub fn config() -> Config {
+    let all = merged();
+    let text = |key: &str| all.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+    let on = |key: &str| all.get(key).and_then(Value::as_bool).unwrap_or(false);
+    Config {
+        language: text("language"),
+        workspace: text("workspace"),
+        forge: text("forge"),
+        gitlab_host: text("gitlabHost"),
+        kanban: text("kanban"),
+        jira_url: text("jiraUrl"),
+        jira_email: text("jiraEmail"),
+        ticket_prefix: text("ticketPrefix"),
+        notes_dir: text("notesDir"),
+        vpn_script: text("vpnScript"),
+        editor: text("editor"),
+        pixel_icons: on("pixelIcons"),
+        notify: on("notify"),
+        second_eye: on("secondEye"),
+    }
+}
+
+pub fn save(patch: Value) {
+    let mut all = merged();
+    if let Value::Object(patch) = patch {
+        all.extend(patch);
+    }
+    let _ = std::fs::create_dir_all(dir());
+    let text = serde_json::to_string_pretty(&all).unwrap_or_default();
+    if let Err(error) = std::fs::write(dir().join("config.json"), format!("{text}\n")) {
+        eprintln!("config.json: {error}");
+    }
 }
 
 pub fn pixel_icons() -> bool {
-    read_json(&dir().join("config.json")).is_some_and(|c| c["pixelIcons"].as_bool().unwrap_or(false))
+    config().pixel_icons
+}
+
+pub fn env_file() -> PathBuf {
+    dir().join(".env")
+}
+
+/// Tokens: our own file first, then where omp keeps them, then the environment.
+pub fn secret(name: &str) -> Option<String> {
+    let line = regex_lite::Regex::new(&format!(r#"(?m)^\s*(?:export\s+)?{name}\s*=\s*["']?([^\s"']+)"#)).expect("pattern");
+    [env_file(), home().join(".omp").join("agent").join(".env")]
+        .iter()
+        .find_map(|file| line.captures(&std::fs::read_to_string(file).ok()?).map(|m| m[1].to_string()))
+        .or_else(|| std::env::var(name).ok())
+}
+
+pub fn editor() -> String {
+    let chosen = config().editor;
+    if !chosen.is_empty() {
+        return chosen;
+    }
+    let zed = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join(r"Programs\Zed\bin\zed.exe");
+    if zed.exists() { zed.to_string_lossy().into_owned() } else { "notepad.exe".into() }
 }
 
 #[cfg(test)]

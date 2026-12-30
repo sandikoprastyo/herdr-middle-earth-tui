@@ -1,0 +1,329 @@
+//! PR, Issue, Kanban, Ringkasan and Changes.
+use super::*;
+use crate::data::{self, config};
+use crate::herdr::text;
+use crate::sources::{self, Fail};
+use crate::work::{self, ChangedFile, Collected, Repo};
+
+pub struct Entry {
+    pub url: String,
+    pub title: String,
+    pub head: String,
+}
+
+pub struct Board {
+    pub sections: Vec<(String, Vec<Entry>)>,
+    pub empty: Option<&'static str>,
+}
+
+pub struct Summary {
+    collected: Collected,
+    /// Agent statuses.
+    workers: Vec<String>,
+    usage: String,
+    error: Option<String>,
+}
+
+pub type Changes = Vec<Repo>;
+
+pub struct OpenDiff {
+    name: String,
+    file: String,
+    lines: Option<Vec<String>>,
+}
+
+fn board(view: &str) -> Result<Board, Fail> {
+    let item = |url: String, title: String, head: String| Entry { url, title, head };
+    let sections = match view {
+        "PR" => {
+            let host = sources::forge(&config().forge)?;
+            let (pulls, waiting) = std::thread::scope(|s| {
+                let pulls = s.spawn(|| host.pulls());
+                let waiting = host.waiting();
+                (pulls.join().expect("pulls"), waiting)
+            });
+            let pulls = pulls?.into_iter().map(|p| item(p.url, p.title, format!("{}{}", p.id, if p.draft { " · draft" } else { "" }))).collect();
+            let waiting = waiting?.into_iter().map(|w| item(w.url, w.title, {
+                let kind = if w.kind == "review_requested" { t!("board.reviewRequested").into() } else { w.kind.replace('_', " ") };
+                format!("{kind} · {}", w.project)
+            })).collect();
+            vec![(t!("board.openPulls", pull = host.pull()), pulls), (t!("board.waiting").into(), waiting)]
+        }
+        "Issue" => {
+            let issues = sources::forge(&config().forge)?.issues(false)?;
+            vec![(t!("board.openIssues").into(), issues.into_iter().map(|i| item(i.url, i.title, i.id)).collect())]
+        }
+        _ => {
+            let Some(source) = sources::tracker()? else {
+                return Ok(Board { sections: Vec::new(), empty: Some(t!("board.kanbanOff")) });
+            };
+            sources::board(source.tasks()?)
+                .into_iter()
+                .map(|(status, tasks)| {
+                    let entries = tasks.into_iter().map(|t| {
+                        let head = [t.list.as_str(), t.priority.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+                        item(t.url, t.name, head)
+                    });
+                    (status, entries.collect())
+                })
+                .collect()
+        }
+    };
+    Ok(Board { sections, empty: None })
+}
+
+impl Ui {
+    pub(super) fn load_board(&self) {
+        let view = self.view();
+        // A slow answer for a view already left is dropped.
+        self.background(
+            move || board(view),
+            move |ui, result| {
+                if ui.view() == view {
+                    ui.data.board = Some(result);
+                }
+            },
+        );
+    }
+
+    pub(super) fn board_lines(&self, width: usize) -> Vec<Line> {
+        let reload = button(t!("common.reload"), DIM, |ui| ui.load());
+        let loaded = match &self.data.board {
+            None => return vec![line(t!("common.loading"), DIM)],
+            Some(Err(fail)) => {
+                let mut out: Vec<Line> = wrapped(&fail.message, width, BAD).collect();
+                // Only the forge can be behind a VPN, so only its failures offer the button.
+                if fail.offline {
+                    out.extend(self.vpn_lines(width));
+                }
+                out.push(gap());
+                if fail.setup {
+                    out.push(button(t!("board.openSettings"), ACCENT, |ui| ui.show("Setting")));
+                }
+                out.push(reload);
+                return out;
+            }
+            Some(Ok(board)) => board,
+        };
+        let mut out = Vec::new();
+        for (title, entries) in &loaded.sections {
+            out.push(line(format!("{title} ({})", entries.len()), ACCENT));
+            if entries.is_empty() {
+                out.push(line(format!("  {}", t!("board.empty")), DIM));
+            }
+            for entry in entries {
+                let open = |url: String| move |_: &mut Ui| proc::browse(&url);
+                out.push(link(clip(&entry.head, width), "0", open(entry.url.clone())));
+                out.push(link(clip(&format!("  {}", entry.title), width), DIM, open(entry.url.clone())));
+            }
+            out.push(gap());
+        }
+        if loaded.sections.is_empty() {
+            out.push(line(loaded.empty.unwrap_or(t!("board.nothingAssigned")), DIM));
+            out.push(gap());
+        }
+        out.push(reload);
+        out
+    }
+
+    pub(super) fn load_summary(&self) {
+        self.background(
+            || {
+                std::thread::scope(|s| {
+                    let agents = s.spawn(herdr::agents);
+                    let collected = work::collect();
+                    let (workers, error) = match agents.join().expect("agents") {
+                        Ok(reply) => (list(&reply["agents"]).iter().map(|a| text(&a["agent_status"]).to_string()).collect(), None),
+                        Err(error) => (Vec::new(), Some(error)),
+                    };
+                    let usage = data::read_json(&data::dir().join("usage.json")).and_then(|u| u["text"].as_str().map(String::from)).unwrap_or_default();
+                    Summary { collected, workers, usage, error }
+                })
+            },
+            |ui, summary| ui.data.summary = Some(summary),
+        );
+    }
+
+    fn make_daily(&mut self) {
+        let text = t!("daily.noteTitle", date = crate::time::today());
+        self.show("Inbox");
+        self.start_note(&text, "daily");
+    }
+
+    pub(super) fn summary_lines(&self, width: usize) -> Vec<Line> {
+        let Some(loaded) = &self.data.summary else { return vec![line(t!("summary.loading"), DIM)] };
+        if let Some(error) = &loaded.error {
+            return wrapped(error, width, BAD).collect();
+        }
+        let Collected { waiting, created, tasks, work, pull } = &loaded.collected;
+        let row = |text: String, style| line(clip(&format!("  {text}"), width), style);
+        let go = |text: String, target: &'static str, style| link(clip(&format!("  {text}"), width), style, move |ui| ui.show(target));
+        let failed = |fail: &Fail| wrap(&fail.message, width.saturating_sub(2)).into_iter().map(|t| line(format!("  {t}"), BAD)).collect::<Vec<_>>();
+        let count = |status: &str| loaded.workers.iter().filter(|s| *s == status).count();
+        let unread = self.inbox.iter().filter(|n| n.unread && n.attachments.is_empty()).count();
+
+        let mut out = vec![line(t!("summary.needsYou"), ACCENT)];
+        match waiting {
+            Err(fail) => out.extend(failed(fail)),
+            Ok(Some(todos)) => {
+                let reviews = todos.iter().filter(|t| t.kind == "review_requested").count();
+                out.push(go(t!("summary.reviews", count = reviews, pull = pull), "PR", if reviews > 0 { WARN } else { DIM }));
+            }
+            Ok(None) => {}
+        }
+        out.push(go(t!("summary.unread", count = unread), "Inbox", if unread > 0 { WARN } else { DIM }));
+        out.push(go(t!("summary.blocked", count = count("blocked")), "Worker", if count("blocked") > 0 { BAD } else { DIM }));
+        out.push(gap());
+
+        match tasks {
+            Err(fail) => {
+                out.push(line("TASK", ACCENT));
+                out.extend(failed(fail));
+                out.push(gap());
+            }
+            Ok(Some(tasks)) => {
+                out.push(line(format!("TASK ({})", tasks.source), ACCENT));
+                for (status, total) in &tasks.statuses {
+                    out.push(go(format!("{total} {status}"), "Kanban", "0"));
+                }
+                let style = if tasks.due_soon > 0 { WARN } else { DIM };
+                out.push(go(t!("summary.dueSoon", count = tasks.due_soon), "Kanban", style));
+                out.push(gap());
+            }
+            Ok(None) => {}
+        }
+
+        out.push(line(t!("summary.today"), ACCENT));
+        let committed: Vec<_> = work.iter().filter(|r| !r.commits.is_empty()).collect();
+        let commits: usize = committed.iter().map(|r| r.commits.len()).sum();
+        out.push(row(t!("summary.commits", commits = commits, repos = committed.len()), "0"));
+        for r in committed {
+            out.push(row(format!("  {}: {}", r.name, r.commits.len()), DIM));
+        }
+        if let Ok(Some(tasks)) = tasks {
+            out.push(row(t!("summary.done", count = tasks.done_today), "0"));
+        }
+        if let Ok(Some(created)) = created {
+            out.push(row(t!("summary.created", count = created.len(), pull = pull), "0"));
+        }
+
+        out.push(gap());
+        out.push(line("WORKER", ACCENT));
+        out.push(go(t!("summary.workers", working = count("working"), idle = count("idle") + count("done")), "Worker", "0"));
+        if !loaded.usage.is_empty() {
+            out.push(row(loaded.usage.clone(), DIM));
+        }
+        out.extend([gap(), button(t!("daily.button"), ACCENT, Ui::make_daily), button(t!("common.reload"), DIM, |ui| ui.load())]);
+        out
+    }
+
+    pub(super) fn load_changes(&self) {
+        self.background(work::changes, |ui, repos| ui.data.changes = Some(repos));
+    }
+
+    fn open_diff(&mut self, repo: String, name: String, file: ChangedFile) {
+        self.data.diff = Some(OpenDiff { name, file: file.file.clone(), lines: None });
+        self.scroll = 0;
+        let wanted = file.file.clone();
+        self.background(
+            move || work::diff(&repo, &file).unwrap_or_else(|error| vec![error]),
+            move |ui, lines| {
+                if let Some(open) = ui.data.diff.as_mut().filter(|d| d.file == wanted) {
+                    open.lines = Some(lines);
+                }
+            },
+        );
+    }
+
+    fn diff_lines(&self, open: &OpenDiff, width: usize) -> Vec<Line> {
+        let mut out = vec![
+            button(t!("changes.back"), DIM, |ui| {
+                ui.data.diff = None;
+                ui.scroll = 0;
+            }),
+            gap(),
+            line(clip(&open.name, width), ACCENT),
+        ];
+        out.extend(wrapped(&open.file, width, "1"));
+        out.push(gap());
+        let Some(lines) = &open.lines else {
+            out.push(line(t!("changes.loadingDiff"), DIM));
+            return out;
+        };
+        for text in lines {
+            let style = if text.starts_with('+') && !text.starts_with("+++") {
+                GOOD
+            } else if text.starts_with('-') && !text.starts_with("---") {
+                BAD
+            } else if text.starts_with("@@") {
+                WARN
+            } else {
+                DIM
+            };
+            out.push(line(clip(&text.replace('\t', "  "), width), style));
+        }
+        out
+    }
+
+    pub(super) fn change_lines(&self, width: usize) -> Vec<Line> {
+        if let Some(open) = &self.data.diff {
+            return self.diff_lines(open, width);
+        }
+        let Some(repos) = &self.data.changes else { return vec![line(t!("changes.loading"), DIM)] };
+        let mut out = Vec::new();
+        let mut clean = Vec::new();
+        for repo in repos {
+            if let Some(error) = &repo.error {
+                out.push(line(clip(&repo.name, width), ACCENT));
+                out.extend(wrapped(error, width, BAD));
+                out.push(gap());
+                continue;
+            }
+            if repo.files.is_empty() && repo.unpushed.is_empty() {
+                clean.push(repo);
+                continue;
+            }
+            out.push(line(clip(&repo.name, width), ACCENT));
+            out.extend(wrapped(&t!("changes.branch", branch = repo.branch), width, WARN));
+            if !repo.files.is_empty() {
+                out.push(line(t!("changes.uncommitted", count = repo.files.len()), DIM));
+            }
+            for f in &repo.files {
+                let count = format!(" +{} -{}", f.added, f.removed);
+                let room = width.saturating_sub(count.chars().count() + 2);
+                // Keep the end of a long path: the file name matters most.
+                let length = f.file.chars().count();
+                let name = if length > room {
+                    format!("…{}", f.file.chars().skip(length.saturating_sub(room.saturating_sub(1))).collect::<String>())
+                } else {
+                    f.file.clone()
+                };
+                let (path, title, file) = (repo.path.clone(), repo.name.clone(), f.clone());
+                out.push(link(format!("{} {name}{count}", f.code), "0", move |ui| ui.open_diff(path.clone(), title.clone(), file.clone())));
+            }
+            if !repo.unpushed.is_empty() {
+                out.push(line(t!("changes.unpushed"), DIM));
+                for b in &repo.unpushed {
+                    out.extend(wrapped(&format!("  {}: {}", b.branch, b.commits), width, if b.branch == repo.branch { WARN } else { DIM }));
+                }
+            }
+            if !repo.files.is_empty() {
+                let note = format!("Review {} ({})\nRepo: {}", repo.name, repo.branch, repo.path);
+                out.push(button(t!("changes.askReview"), ACCENT, move |ui| {
+                    ui.show("Inbox");
+                    ui.start_note(&note, "review");
+                }));
+            }
+            out.push(gap());
+        }
+        if !clean.is_empty() {
+            out.push(line(t!("changes.clean"), ACCENT));
+            for repo in clean {
+                out.extend(wrapped(&format!("{} · {}", repo.name, repo.branch), width, DIM));
+            }
+            out.push(gap());
+        }
+        out.push(button(t!("common.reload"), DIM, |ui| ui.load()));
+        out
+    }
+}

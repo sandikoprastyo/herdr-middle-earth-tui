@@ -63,6 +63,9 @@ function parseScreen(text: string) {
   return { model, ctx: ctx === null ? null : Math.max(0, Math.min(100, ctx)) };
 }
 
+// A terminal title that is only a folder or a program name says nothing about the task.
+const NOT_A_TASK = /^([a-z]:[\\/]|[\\/~])|\\|\.(exe|cmd|bat|com|ps1)$|^(windows powershell|powershell|pwsh|cmd|bash|zsh|node|omp|claude)$/i;
+
 const bar = (pct: number) => {
   const full = Math.round(pct / 12.5);
   return `${"━".repeat(full)}${"─".repeat(8 - full)} ${pct}%`;
@@ -127,7 +130,10 @@ async function main() {
       || (before === "blocked" && agent.agent_status === "done");
     if (notify && (blocked || finished)) {
       const who = nameOf(member).replace(/^\S+ /, "");
-      jobs.push(toast(t(blocked ? "toast.blocked" : "toast.done", { who }), agent.terminal_title_stripped ?? agent.cwd ?? agent.agent));
+      // The realm without its icon, then the task; never a path, which a toast would show to anyone.
+      const task = agent.terminal_title_stripped?.trim() ?? "";
+      const body = [realmOf(agent.workspace_id).replace(/^\S+ /, ""), NOT_A_TASK.test(task) ? "" : task].filter(Boolean).join(" · ");
+      jobs.push(toast(t(blocked ? "toast.blocked" : "toast.done", { who }), body));
     }
     if (secondEye && finished) {
       try { member.reviewed = eye.request(agent, nameOf(member).replace(/^\S+ /, ""), member.reviewed); } catch (error) { console.error((error as Failure).message); }

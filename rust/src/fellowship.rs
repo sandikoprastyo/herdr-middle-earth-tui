@@ -94,7 +94,7 @@ pub fn card(agent: &Value, session: Option<&Session>, member: &Value, now: u64) 
     Card { task: task.into(), time, report: session.map_or_else(String::new, |s| s.report.clone()), behind }
 }
 
-fn root_of(dir: &Path) -> Option<&Path> {
+pub fn root_of(dir: &Path) -> Option<&Path> {
     // A worktree has a .git file, a clone a .git folder.
     dir.ancestors().find(|d| d.join(".git").exists())
 }

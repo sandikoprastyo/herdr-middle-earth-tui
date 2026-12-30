@@ -1,6 +1,7 @@
 //! `menu status`: Herdr runs it every few seconds. It casts a hero on each agent, reports the
 //! sidebar tokens and prints the status line. Same state.json and usage.json as src/status.ts.
 use crate::data::{self, Entry};
+use crate::eye;
 use crate::herdr::{self, list, text};
 use crate::text::{at, fill, index};
 use regex_lite::Regex;
@@ -88,6 +89,17 @@ fn cast_member(cast: &mut Map<String, Value>, agent: &Value, alive: &HashSet<&st
     for (_, k) in gone.into_iter().skip(REMEMBERED) {
         cast.remove(&k);
     }
+}
+
+// A terminal title that is only a folder or a program name says nothing about the task.
+const NOT_A_TASK: &str = r"(?i)^([a-z]:[\\/]|[\\/~])|\\|\.(exe|cmd|bat|com|ps1)$|^(windows powershell|powershell|pwsh|cmd|bash|zsh|node|omp|claude)$";
+
+/// The realm without its icon, then the task; never a path, which a toast would show to anyone.
+fn toast_body(place: &str, title: &str) -> String {
+    let realm = place.split_once(' ').map_or(place, |(_, name)| name);
+    let title = title.trim();
+    let task = if Regex::new(NOT_A_TASK).expect("pattern").is_match(title) { "" } else { title };
+    [realm, task].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
 /// A silent Windows notification, the same script src/toast.ts runs.
@@ -225,6 +237,7 @@ pub fn run() -> Result<(), String> {
     let mut members: Map<String, Value> = state["cast"].as_object().cloned().unwrap_or_default();
     let alive: HashSet<&str> = agents.iter().map(key_of).collect();
     let notify = data::read_json(&dir.join("config.json")).is_none_or(|c| c["notify"].as_bool().unwrap_or(true));
+    let second_eye = data::config().second_eye;
     let mut toasts = Vec::new();
 
     for agent in agents {
@@ -241,13 +254,15 @@ pub fn run() -> Result<(), String> {
         let blocked = status == "blocked" && before != "blocked";
         // "idle" after blocked means I answered it myself; "done" means it finished unseen.
         let finished = (before == "working" && (status == "done" || status == "idle")) || (before == "blocked" && status == "done");
+        let rare = member["rare"].as_bool().unwrap_or(false);
+        let hero = text(&member["hero"]).to_string();
+        let who = pool().into_iter().find(|h| h.name == hero).and_then(|h| h.rare.as_deref().filter(|_| rare)).unwrap_or(&hero);
         if notify && (blocked || finished) {
-            let rare = member["rare"].as_bool().unwrap_or(false);
-            let hero = text(&member["hero"]);
-            let who = pool().into_iter().find(|h| h.name == hero).and_then(|h| h.rare.as_deref().filter(|_| rare)).unwrap_or(hero);
             let title = if blocked { t!("toast.blocked", who = who) } else { t!("toast.done", who = who) };
-            let body = agent["terminal_title_stripped"].as_str().or(agent["cwd"].as_str()).unwrap_or_else(|| text(&agent["agent"]));
-            toasts.push((title, body));
+            toasts.push((title, text(&agent["workspace_id"]), text(&agent["terminal_title_stripped"])));
+        }
+        if second_eye && finished && let Some(turn) = eye::request(agent, who, member["reviewed"].as_u64()) {
+            member["reviewed"] = json!(turn);
         }
     }
 
@@ -270,8 +285,9 @@ pub fn run() -> Result<(), String> {
     // A pane can close between the listing and the report; the rest must still go through.
     std::thread::scope(|s| {
         let mut jobs = Vec::new();
-        for (title, body) in &toasts {
-            jobs.push(s.spawn(move || toast(title, body)));
+        for (title, workspace, task) in &toasts {
+            let body = toast_body(places.get(workspace).map_or("", String::as_str), task);
+            jobs.push(s.spawn(move || toast(title, &body)));
         }
         for agent in agents {
             let member = &members[key_of(agent)];
@@ -363,6 +379,14 @@ pub fn refresh_usage() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toasts_never_show_a_path() {
+        for title in [r"C:\Users\x\work", "~/work", "/home/x", r"Administrator: C:\Windows", "powershell.exe", "PowerShell", ""] {
+            assert_eq!(toast_body("🌿 Shire", title), "Shire", "{title}");
+        }
+        assert_eq!(toast_body("🌿 Shire", "Fix the client/server login"), "Shire · Fix the client/server login");
+    }
 
     /// PARSE_CASES points at [screen, model, ctx] triples produced by the TS parser.
     #[test]

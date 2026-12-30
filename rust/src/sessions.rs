@@ -32,7 +32,7 @@ struct Log {
 static LOGS: LazyLock<Mutex<HashMap<PathBuf, Log>>> = LazyLock::new(Default::default);
 
 /// The log behind an agent, when its program keeps one we can read.
-fn file_of(agent: &Value) -> Option<PathBuf> {
+pub fn file_of(agent: &Value) -> Option<PathBuf> {
     let session = &agent["agent_session"];
     let value = session["value"].as_str().filter(|v| !v.is_empty())?;
     if text(&session["kind"]) == "path" {

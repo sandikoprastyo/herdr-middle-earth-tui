@@ -1,0 +1,322 @@
+//! Loading, plus the Worker, Wiki and Musik views.
+use super::boards::{Board, Changes, OpenDiff, Summary};
+use super::*;
+use crate::sources::Fail;
+use crate::{data, fellowship, wiki, worker};
+use serde_json::json;
+use std::collections::HashSet;
+
+/// What the loaders fetched; emptied when the view changes.
+#[derive(Default)]
+pub struct Data {
+    pub workers: Option<Result<worker::Board, String>>,
+    /// Display names of the running agents, for the Wiki.
+    pub present: Vec<String>,
+    pub board: Option<Result<Board, Fail>>,
+    pub summary: Option<Summary>,
+    pub changes: Option<Changes>,
+    pub diff: Option<OpenDiff>,
+}
+
+impl Data {
+    /// Drops what carries words, to be fetched again in another language.
+    pub fn forget(&mut self) {
+        let diff = self.diff.take();
+        *self = Data { diff, ..Data::default() };
+    }
+}
+
+/// "Lanjutkan semalam": first the list to confirm, then what happened to each.
+#[derive(Default)]
+pub struct Resuming {
+    skip: HashSet<String>,
+    results: Option<Vec<String>>,
+}
+
+fn ready(worker: &worker::Worker) -> bool {
+    worker.status == "idle" || worker.status == "done"
+}
+
+/// The first words of an answer, without its markdown marks.
+fn first_words(report: &str) -> Option<String> {
+    report
+        .lines()
+        .map(|l| l.trim_start_matches(|c: char| c.is_whitespace() || "#>*|-".contains(c)).replace(['*', '`'], ""))
+        .find(|l| !l.trim().is_empty())
+}
+
+/// Focus moves to the worker, so this panel folds behind it.
+fn jump(pane: String) -> impl Fn(&mut Ui) {
+    move |ui| {
+        ui.active = None;
+        ui.moved = true;
+        let _ = ui.jobs.send(Job::Resize(false));
+        let _ = ui.jobs.send(Job::FocusAgent(pane.clone()));
+    }
+}
+
+fn close_resume(ui: &mut Ui) {
+    ui.resuming = None;
+    ui.scroll = 0;
+}
+
+impl Ui {
+    fn go_on(&mut self) {
+        let (Some(resuming), Some(Ok(board))) = (&mut self.resuming, &self.data.workers) else { return };
+        let chosen: Vec<(String, String)> = board
+            .workers
+            .iter()
+            .filter(|w| w.card.behind && ready(w) && !resuming.skip.contains(&w.pane))
+            .map(|w| (w.pane.clone(), w.name.clone()))
+            .collect();
+        resuming.results = Some(vec![t!("resume.sending").into()]);
+        // One at a time: each is checked right before its message goes in.
+        self.background(
+            move || {
+                chosen
+                    .into_iter()
+                    .map(|(pane, name)| match fellowship::resume(&pane) {
+                        Ok(None) => format!("✓ {}", t!("resume.sent", name = name)),
+                        Ok(Some(why)) => format!("– {}", t!("resume.skipped", name = name, why = why)),
+                        Err(error) => format!("– {}", t!("resume.skipped", name = name, why = error)),
+                    })
+                    .collect()
+            },
+            |ui, results| {
+                if let Some(resuming) = &mut ui.resuming {
+                    resuming.results = Some(results);
+                }
+            },
+        );
+    }
+
+    fn resume_lines(&self, width: usize, resuming: &Resuming, behind: &[&worker::Worker]) -> Vec<Line> {
+        if let Some(results) = &resuming.results {
+            let mut out: Vec<Line> = results.iter().flat_map(|r| wrapped(r, width, if r.starts_with('✓') { GOOD } else { WARN })).collect();
+            out.extend([gap(), button(t!("common.close"), DIM, close_resume)]);
+            return out;
+        }
+        let mut out = vec![line(t!("resume.title"), ACCENT)];
+        out.extend(wrapped(t!("resume.help"), width, DIM));
+        out.push(gap());
+        let mut chosen = 0;
+        for w in behind {
+            let picked = !resuming.skip.contains(&w.pane);
+            let can = ready(w);
+            chosen += usize::from(can && picked);
+            let row = |text: String, style| {
+                let (text, pane) = (clip(&text, width), w.pane.clone());
+                if !can {
+                    return link(text, style, jump(pane));
+                }
+                link(text, style, move |ui| {
+                    if let Some(resuming) = &mut ui.resuming
+                        && !resuming.skip.remove(&pane)
+                    {
+                        resuming.skip.insert(pane.clone());
+                    }
+                })
+            };
+            let (mark, style) = if !can { ("!", BAD) } else if picked { ("●", GOOD) } else { ("○", DIM) };
+            out.push(row(format!("{mark} {} · {}", w.name, w.program), style));
+            out.push(row(format!("  {}", w.card.task), DIM));
+            if !can {
+                out.push(row(t!("resume.answer").into(), BAD));
+            }
+            out.push(gap());
+        }
+        if chosen > 0 {
+            out.push(button(t!("resume.yes", count = chosen), GOOD, Ui::go_on));
+        }
+        out.push(button(t!("common.cancel"), DIM, close_resume));
+        out
+    }
+
+    /// Not queued behind the Herdr jobs: a slow server must not hold up resizing and focus.
+    pub(super) fn load(&self) {
+        match self.view() {
+            "Worker" => self.background(worker::load, |ui, workers| ui.data.workers = Some(workers)),
+            "Wiki" => self.background(herdr::agents, |ui, reply| {
+                if let Ok(reply) = reply {
+                    ui.data.present = list(&reply["agents"]).iter().filter_map(|a| a["display_agent"].as_str()).map(String::from).collect();
+                }
+            }),
+            "PR" | "Issue" | "Kanban" => self.load_board(),
+            "Ringkasan" => self.load_summary(),
+            "Changes" => self.load_changes(),
+            _ => {}
+        }
+    }
+
+    pub(super) fn worker_lines(&self, width: usize) -> Vec<Line> {
+        let board = match &self.data.workers {
+            None => return vec![line(t!("common.loading"), DIM)],
+            Some(Err(error)) => return wrapped(error, width, BAD).collect(),
+            Some(Ok(board)) => board,
+        };
+        let behind: Vec<_> = board.workers.iter().filter(|w| w.card.behind).collect();
+        if let Some(resuming) = &self.resuming {
+            return self.resume_lines(width, resuming, &behind);
+        }
+        if let Some(w) = self.report.as_ref().and_then(|pane| board.workers.iter().find(|w| &w.pane == pane)) {
+            let back = button(t!("common.back"), DIM, |ui| {
+                ui.report = None;
+                ui.scroll = 0;
+            });
+            let mut out = vec![back, gap(), line(clip(&w.name, width), ACCENT)];
+            out.extend(wrapped(&w.card.task, width, "1"));
+            out.extend([line(clip(&w.card.time, width), DIM), gap()]);
+            let report = if w.card.report.is_empty() { t!("result.none") } else { &w.card.report };
+            out.extend(wrapped(report, width, "0"));
+            out.extend([gap(), button(t!("result.open"), ACCENT, jump(w.pane.clone()))]);
+            return out;
+        }
+        if board.workers.is_empty() {
+            return vec![line(t!("worker.none"), DIM)];
+        }
+        let mut out = Vec::new();
+        if !behind.is_empty() {
+            out.push(button(t!("resume.button", count = behind.len()), WARN, |ui| {
+                ui.resuming = Some(Resuming::default());
+                ui.scroll = 0;
+            }));
+            out.push(gap());
+        }
+        for clash in &board.clashes {
+            out.extend(wrapped(&t!("clash", repo = clash.repo, names = clash.names.join(" & ")), width, BAD));
+            out.push(gap());
+        }
+        for w in &board.workers {
+            let (icon, color) = match w.status.as_str() {
+                "working" => ("●", WARN),
+                "blocked" => ("!", BAD),
+                "done" => ("✓", GOOD),
+                _ => ("○", DIM),
+            };
+            let row = |text: String, style| link(clip(&text, width), style, jump(w.pane.clone()));
+            out.push(row(format!("{icon} {}", w.name), color));
+            out.push(row(format!("  {} · {}", w.state, w.space), DIM));
+            out.push(row(format!("  {}", w.info), DIM));
+            out.push(row(format!("  {}", w.card.task), "0"));
+            if !w.card.time.is_empty() {
+                out.push(row(format!("  {}", w.card.time), DIM));
+            }
+            if let Some(said) = first_words(&w.card.report) {
+                out.push(row(format!("  “{said}”"), DIM));
+                let pane = w.pane.clone();
+                out.push(button(t!("result.see"), ACCENT, move |ui| {
+                    ui.report = Some(pane.clone());
+                    ui.scroll = 0;
+                }));
+            }
+            if let Some(hero) = data::hero_named(&w.name) {
+                let rare = hero.rare.as_ref().is_some_and(|r| w.name.ends_with(r.as_str()));
+                out.push(wiki_link(hero, format!("  {}", t!("worker.who")), rare, DIM));
+            }
+            out.push(gap());
+        }
+        out
+    }
+
+    pub(super) fn wiki_lines(&self, width: usize) -> Vec<Line> {
+        let pixels = data::pixel_icons();
+        if let Some((key, rare)) = self.page {
+            let mut out = vec![
+                button(t!("common.back"), DIM, |ui| {
+                    ui.page = None;
+                    ui.scroll = 0;
+                }),
+                button(t!("wiki.openTab"), DIM, move |ui| {
+                    ui.active = None;
+                    ui.moved = true;
+                    let _ = ui.jobs.send(Job::Resize(false));
+                    let _ = ui.jobs.send(Job::OpenWiki(key, rare));
+                }),
+            ];
+            out.extend(wiki::page(key, rare, width, pixels).into_iter().map(|text| line(text, "0")));
+            return out;
+        }
+        let mut out = Vec::new();
+        let present: Vec<_> = self.data.present.iter().filter_map(|label| Some((label, data::hero_named(label)?))).collect();
+        if !present.is_empty() {
+            out.push(line(t!("wiki.yourAgents"), ACCENT));
+            for (label, hero) in present {
+                let rare = hero.rare.as_ref().is_some_and(|r| label.ends_with(r.as_str()));
+                out.push(wiki_link(hero, clip(label, width), rare, "1"));
+            }
+            out.push(gap());
+        }
+        out.push(line(t!("wiki.characters"), ACCENT));
+        for hero in data::heroes() {
+            out.push(wiki_link(hero, clip(&format!("{} {}", data::icon(hero, false, pixels), hero.name), width), false, "0"));
+        }
+        out.push(gap());
+        out.push(line(t!("wiki.places"), ACCENT));
+        for realm in data::realms() {
+            out.push(wiki_link(realm, clip(&format!("{} {}", data::icon(realm, false, pixels), realm.name), width), false, "0"));
+        }
+        out
+    }
+
+    fn set_music(&mut self, patch: serde_json::Value) {
+        music::set(patch);
+    }
+
+    fn add_song(&mut self) {
+        self.background(music::pick_song, |ui, picked| {
+            ui.music_error = None;
+            match picked.and_then(|source| if source.is_empty() { Ok(None) } else { music::add(&source).map(Some) }) {
+                Ok(Some(file)) => ui.set_music(json!({ "on": true, "track": file })),
+                Ok(None) => {}
+                Err(error) => ui.music_error = Some(error),
+            }
+        });
+    }
+
+    pub(super) fn music_lines(&self, width: usize) -> Vec<Line> {
+        let state = music::state();
+        let set = |label: String, style, patch: serde_json::Value| button(label, style, move |ui| ui.set_music(patch.clone()));
+        let volume = |step: i64| json!({ "volume": (state.volume + step).clamp(0, 100) });
+        let narrow = width.saturating_sub(4);
+        let (label, color) = if state.on { ("■ Stop", WARN) } else { (t!("music.play"), GOOD) };
+        let mut out = vec![set(label.into(), color, json!({ "on": !state.on })), gap(), line(t!("music.songs"), ACCENT)];
+        for (file, name) in music::tracks() {
+            let picked = file == state.track;
+            let label = clip(&format!("{} {name}", if picked { "●" } else { "○" }), narrow);
+            out.push(set(label, if picked { GOOD } else { DIM }, json!({ "on": true, "track": file })));
+        }
+        out.extend([
+            gap(),
+            line(format!("VOLUME {}%", state.volume), ACCENT),
+            set(t!("music.quieter").into(), DIM, volume(-10)),
+            set(t!("music.louder").into(), DIM, volume(10)),
+            gap(),
+            button(t!("music.add"), ACCENT, Ui::add_song),
+            button(t!("music.folder"), DIM, |_| music::open_folder()),
+            gap(),
+            line(t!("music.film"), ACCENT),
+        ]);
+        out.extend(wrapped(t!("music.filmNote"), width, DIM));
+        for (title, id) in music::film() {
+            out.push(button(clip(&format!("↗ {title}"), narrow), DIM, move |ui| {
+                ui.set_music(json!({ "on": false }));
+                proc::browse(&format!("https://www.youtube.com/watch?v={id}"));
+            }));
+        }
+        if let Some(error) = &self.music_error {
+            out.push(gap());
+            out.extend(wrapped(error, width, BAD));
+        }
+        out
+    }
+}
+
+fn wiki_link(entry: &'static data::Entry, label: String, rare: bool, style: &'static str) -> Line {
+    link(label, style, move |ui| {
+        if ui.view() != "Wiki" {
+            ui.show("Wiki");
+        }
+        ui.page = Some((&entry.key, rare));
+        ui.scroll = 0;
+    })
+}
