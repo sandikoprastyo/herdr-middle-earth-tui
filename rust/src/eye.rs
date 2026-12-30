@@ -2,8 +2,7 @@
 //! report against the diff and leaves the verdict in the Inbox. Off unless chosen: it spends
 //! quota. Mirrors src/eye.ts.
 use crate::sessions::{self, Session};
-use crate::{data, fellowship, notes, work};
-use regex_lite::Regex;
+use crate::{data, fellowship, notes, secrets, work};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -32,32 +31,44 @@ pub fn request(agent: &Value, who: &str, reviewed: Option<u64>) -> Option<u64> {
 
 /// What the turn changed, per repo: what is still uncommitted and what it committed.
 fn changes(session: &Session) -> Result<String, String> {
-    let secret = Regex::new(work::SECRET).expect("pattern");
     let mut repos: BTreeMap<&Path, Vec<String>> = BTreeMap::new();
     for file in edited_since(session) {
         let Some(root) = file.parent().and_then(fellowship::root_of) else { continue };
         let Ok(relative) = file.strip_prefix(root) else { continue };
         let relative = relative.to_string_lossy().replace('\\', "/");
-        if !secret.is_match(&relative) {
-            repos.entry(root).or_default().push(relative);
-        }
+        repos.entry(root).or_default().push(relative);
     }
     let mut parts = Vec::new();
-    for (root, files) in repos {
+    let mut skipped = Vec::new();
+    for (root, mut files) in repos {
+        files.sort();
         parts.push(format!("### Repo {}", root.file_name().unwrap_or_default().to_string_lossy()));
         let repo = root.to_string_lossy();
         let since = format!("--since=@{}", session.asked / 1000);
-        let mut args = vec!["log", since.as_str(), "-p", "--no-renames", "--pretty=commit %h %s", "--"];
-        args.extend(files.iter().map(String::as_str));
-        let committed = work::git(&repo, &args)?;
-        if !committed.is_empty() {
-            parts.push(committed);
-        }
-        for f in work::changed_files(&repo)? {
-            if files.contains(&f.file) {
-                parts.push(format!("=== uncommitted: {} {}\n{}", f.code, f.file, work::diff(&repo, &f)?.join("\n")));
+        let uncommitted = work::changed_files(&repo)?;
+        for file in files {
+            if secrets::file(&file) {
+                skipped.push(file);
+                continue;
+            }
+            let mut found = Vec::new();
+            let committed = work::git(&repo, &["log", &since, "-p", "--no-renames", "--pretty=commit %h %s", "--", &file])?;
+            if !committed.is_empty() {
+                found.push(committed);
+            }
+            if let Some(f) = uncommitted.iter().find(|f| f.file == file) {
+                found.push(format!("=== uncommitted: {} {}\n{}", f.code, f.file, work::diff(&repo, f)?.join("\n")));
+            }
+            let change = found.join("\n\n");
+            if secrets::content(&change) {
+                skipped.push(file);
+            } else if !change.is_empty() {
+                parts.push(change);
             }
         }
+    }
+    if !skipped.is_empty() {
+        parts.push(t!("changes.secretsSkipped", files = skipped.join(", ")).trim().to_string());
     }
     Ok(parts.join("\n\n"))
 }

@@ -11,6 +11,7 @@ mod herdr;
 mod music;
 mod notes;
 mod proc;
+mod secrets;
 mod sessions;
 mod sources;
 mod status;

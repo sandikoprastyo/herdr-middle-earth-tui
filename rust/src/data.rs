@@ -180,11 +180,16 @@ pub fn env_file() -> PathBuf {
 
 /// Tokens: our own file first, then where omp keeps them, then the environment.
 pub fn secret(name: &str) -> Option<String> {
-    let line = regex_lite::Regex::new(&format!(r#"(?m)^\s*(?:export\s+)?{name}\s*=\s*["']?([^\s"']+)"#)).expect("pattern");
     [env_file(), home().join(".omp").join("agent").join(".env")]
         .iter()
-        .find_map(|file| line.captures(&std::fs::read_to_string(file).ok()?).map(|m| m[1].to_string()))
+        .find_map(|file| env_value(name, &std::fs::read_to_string(file).ok()?))
         .or_else(|| std::env::var(name).ok())
+}
+
+/// `NAME=value` in a .env file. An empty value stays empty: the next line is another secret.
+fn env_value(name: &str, text: &str) -> Option<String> {
+    let line = regex_lite::Regex::new(&format!(r#"(?m)^[ \t]*(?:export[ \t]+)?{name}[ \t]*=[ \t]*["']?([^\s"']+)"#)).expect("pattern");
+    line.captures(text.trim_start_matches('\u{feff}')).map(|m| m[1].to_string())
 }
 
 pub fn editor() -> String {
@@ -199,6 +204,16 @@ pub fn editor() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_env_value_never_takes_the_next_line() {
+        let text = "JIRA_API_TOKEN=\nOTHER_API_KEY=dummy\r\nexport QUOTED = \"abc\"\n";
+        assert_eq!(env_value("JIRA_API_TOKEN", text), None);
+        assert_eq!(env_value("OTHER_API_KEY", text).as_deref(), Some("dummy"));
+        assert_eq!(env_value("QUOTED", text).as_deref(), Some("abc"));
+        assert_eq!(env_value("A", "\u{feff}A=1").as_deref(), Some("1"));
+        assert_eq!(env_value("A", "A=\r\nB=2"), None);
+    }
 
     #[test]
     fn icons_and_names_match_icons_ts() {

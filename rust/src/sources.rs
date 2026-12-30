@@ -270,10 +270,18 @@ fn get(url: &str, authorization: &str, unreachable: Fail) -> Result<(u16, Value)
         quote(url),
         quote(&format!("Authorization: {authorization}")),
     );
-    let curl = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join(r"System32\curl.exe");
-    let out = proc::output(Command::new(curl).args(["--config", "-"]), config.as_bytes(), Duration::from_secs(25)).map_err(|_| unreachable.clone())?;
+    let out = proc::output(&mut curl(), config.as_bytes(), Duration::from_secs(25)).map_err(|_| unreachable.clone())?;
     let Some((body, code)) = out.stdout.rsplit_once('\n').filter(|_| out.ok) else { return Err(unreachable) };
     Ok((code.trim().parse().unwrap_or(0), serde_json::from_str(body).unwrap_or(Value::Null)))
+}
+
+/// Windows' own curl, reading its settings from stdin. "-q" must come first: without it a
+/// .curlrc could log the token or turn certificate checks off.
+fn curl() -> Command {
+    let path = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join(r"System32\curl.exe");
+    let mut command = Command::new(path);
+    command.args(["-q", "--config", "-"]);
+    command
 }
 
 struct Jira {
@@ -509,4 +517,22 @@ pub fn board(tasks: Vec<Task>) -> Vec<(String, Vec<Task>)> {
             (name, tasks)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod curl_tests {
+    use super::*;
+
+    #[test]
+    fn ignores_a_personal_curlrc() {
+        let home = std::env::temp_dir().join(format!("hme-curl-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let trace = home.join("trace.txt");
+        std::fs::write(home.join(".curlrc"), format!("trace-ascii = \"{}\"\n", trace.display().to_string().replace('\\', "/"))).unwrap();
+        // Nothing listens on port 9, so no request leaves this machine.
+        let config = b"url = \"https://127.0.0.1:9/\"\nmax-time = 3\nsilent\n";
+        proc::output(curl().env("CURL_HOME", &home), config, Duration::from_secs(10)).unwrap();
+        assert!(!trace.exists(), "the .curlrc was read");
+        std::fs::remove_dir_all(home).unwrap();
+    }
 }

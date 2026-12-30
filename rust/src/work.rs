@@ -2,7 +2,7 @@
 //! with the daily update built from them.
 use crate::herdr::text;
 use crate::sources::{self, Fail, Item, Waiting};
-use crate::{data, notes, proc, time};
+use crate::{data, notes, proc, secrets, time};
 use regex_lite::Regex;
 use serde_json::{Value, json};
 use std::io::Read;
@@ -13,8 +13,6 @@ use std::time::Duration;
 const MAX_DIFF_CHARS: usize = 120_000;
 const MAX_NEW_FILE_BYTES: u64 = 200_000;
 const WEEK_MS: i64 = 7 * 86_400_000;
-/// Never sent to the model, whatever the diff contains.
-pub const SECRET: &str = r"(?i)(^|/)(\.env[^/]*|[^/]*\.env(\.[^/]*)?|[^/]*(secret|credential)[^/]*|sa/.*|[^/]*\.(pem|key|pfx|p12))$";
 
 pub fn git(repo: &str, args: &[&str]) -> Result<String, String> {
     let mut command = Command::new("git");
@@ -183,11 +181,19 @@ fn write_review(note: &Path) -> Result<(), String> {
     let first = parsed.turns.first().map_or("", |t| t.text.as_str());
     let repo = first.lines().find_map(|l| l.strip_prefix("Repo: ")).ok_or("Repo: ?")?.trim();
     let info = inspect(repo)?;
-    let secret = Regex::new(SECRET).expect("pattern");
-    let skipped: Vec<&str> = info.files.iter().filter(|f| secret.is_match(&f.file)).map(|f| f.file.as_str()).collect();
+    let mut skipped: Vec<&str> = Vec::new();
     let mut parts = Vec::new();
-    for f in info.files.iter().filter(|f| !secret.is_match(&f.file)) {
-        parts.push(format!("=== {} {}\n{}", f.code, f.file, diff(repo, f)?.join("\n")));
+    for f in &info.files {
+        if secrets::file(&f.file) {
+            skipped.push(&f.file);
+            continue;
+        }
+        let change = diff(repo, f)?.join("\n");
+        if secrets::content(&change) {
+            skipped.push(&f.file);
+        } else {
+            parts.push(format!("=== {} {}\n{change}", f.code, f.file));
+        }
     }
     let mut body = parts.join("\n\n");
     if let Some((cut, _)) = body.char_indices().nth(MAX_DIFF_CHARS) {
