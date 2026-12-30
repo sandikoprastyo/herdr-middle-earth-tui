@@ -1,0 +1,49 @@
+# Builds menu.exe. A pushed tag such as v1.0.0 also publishes it as a GitHub release.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  menu:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Test
+        run: cargo test --release --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Checksum
+        run: |
+          $hash = (Get-FileHash target/release/menu.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  menu.exe" | Set-Content target/release/menu.exe.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: menu
+          path: |
+            rust/target/release/menu.exe
+            rust/target/release/menu.exe.sha256
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME target/release/menu.exe target/release/menu.exe.sha256 ../NOTICE ../THIRD-PARTY-LICENSES.txt --verify-tag --generate-notes
