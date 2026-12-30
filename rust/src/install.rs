@@ -244,7 +244,7 @@ fn plugin_manifest(exe: &Path) -> String {
     format!(
         r#"id = "middle-earth"
 name = "Middle-earth menu"
-version = "1.0.0"
+version = "1.0.1"
 min_herdr_version = "0.9.3"
 platforms = ["windows"]
 
