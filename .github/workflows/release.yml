@@ -17,7 +17,7 @@ jobs:
         shell: pwsh
         working-directory: rust
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Rust
         run: |
@@ -35,7 +35,7 @@ jobs:
           $hash = (Get-FileHash target/release/hme-tui.exe -Algorithm SHA256).Hash.ToLower()
           "$hash  hme-tui.exe" | Set-Content target/release/hme-tui.exe.sha256
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: hme-tui
           path: |
