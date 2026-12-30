@@ -86,8 +86,8 @@ The program is not code-signed. `menu.exe.sha256` beside it in the release holds
 **From source** (needs [Rust](https://rustup.rs) 1.88+):
 
 ```powershell
-git clone <repo-url>
-cd <repo-folder>
+git clone https://github.com/sandikoprastyo/herdr-middle-earth-tui.git
+cd herdr-middle-earth-tui
 cargo build --release --manifest-path rust\Cargo.toml
 .\rust\target\release\menu.exe install
 ```
