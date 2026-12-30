@@ -4,7 +4,7 @@ use crate::{data, proc, text};
 use serde_json::{Value, json};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::LazyLock;
 
 pub const TYPES: [&str; 4] = ["mp3", "wav", "m4a", "wma"];
@@ -55,9 +55,9 @@ pub fn state() -> State {
 }
 
 /// Starting twice is harmless: the player holds a lock and the second one exits.
-pub fn start() {
+pub fn start() -> Result<(), String> {
     if !state().on {
-        return;
+        return Ok(());
     }
     let data = data::dir();
     let _ = std::fs::create_dir_all(&data);
@@ -71,8 +71,8 @@ pub fn start() {
     }
     // A short-lived PowerShell starts the player, which then outlives this process.
     let args = format!("-NoProfile -STA -ExecutionPolicy Bypass -File \"{}\" -Data \"{}\"", player.display(), data.display());
-    let script = format!("Start-Process powershell -WindowStyle Hidden -ArgumentList {}", proc::quote(&args));
-    let child = Command::new("powershell")
+    let script = format!("Start-Process {} -WindowStyle Hidden -ArgumentList {}", proc::quote(&proc::program("powershell").to_string_lossy()), proc::quote(&args));
+    let child = crate::proc::command("powershell")
         .args(["-NoProfile", "-Command", &script])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -81,19 +81,20 @@ pub fn start() {
         .spawn();
     match child {
         Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
-        Err(error) => eprintln!("powershell: {error}"),
+        Err(error) => return Err(format!("powershell: {error}")),
     }
+    Ok(())
 }
 
 /// Changes the given fields of music.json.
-pub fn set(patch: Value) {
+pub fn set(patch: Value) -> Result<(), String> {
     let mut state = stored();
     if let (Some(state), Value::Object(patch)) = (state.as_object_mut(), patch) {
         state.extend(patch);
     }
     let _ = std::fs::create_dir_all(data::dir());
     let _ = std::fs::write(state_file(), state.to_string());
-    start();
+    start()
 }
 
 fn is_song(path: &Path) -> bool {
@@ -144,6 +145,8 @@ pub fn pick_song() -> Result<String, String> {
     proc::pick(t!("music.dialog"), &format!("Audio|{filter}"), false)
 }
 
-pub fn open_folder() {
-    let _ = Command::new("explorer.exe").arg(dir()).spawn();
+pub fn open_folder() -> Result<(), String> {
+    // Explorer opens Documents instead of a folder that is not there.
+    std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
+    proc::launch("explorer.exe", &[&dir().to_string_lossy()])
 }

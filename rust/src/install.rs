@@ -2,11 +2,13 @@
 //! Running it again is safe: notes, settings and tokens are never overwritten, and a file of
 //! yours is backed up before it changes.
 use crate::brain::Brain;
+use crate::figcraft;
 use crate::herdr::{self, list, text};
 use crate::wizard::{self, Door, Wanted, found};
 use crate::{data, font, proc, songs};
 use regex_lite::Regex;
 use serde_json::{Map, Value, json};
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -21,14 +23,31 @@ pub const PROFILE: &str = "Herdr Middle-earth";
 pub const EXE: &str = "hme-tui.exe";
 /// The program's name up to 1.1.1.
 const OLD_EXE: &str = "menu.exe";
+const OMP_GANDALF: &str = include_str!("../../extras/omp/commands/gandalf.md");
 /// The slash commands of extras/, each with its place under the user's profile folder.
-const COMMANDS: [(&str, &str); 5] = [
+const COMMANDS: [(&str, &str); 6] = [
     (r".claude\commands\gandalf.md", include_str!("../../extras/claude/commands/gandalf.md")),
     (r".claude\commands\task.md", include_str!("../../extras/claude/commands/task.md")),
-    (r".omp\agent\commands\gandalf.md", include_str!("../../extras/omp/commands/gandalf.md")),
+    (r".omp\agent\commands\gandalf.md", OMP_GANDALF),
     (r".omp\agent\commands\task.md", include_str!("../../extras/omp/commands/task.md")),
     (r".omp\agent\extensions\fellowship.ts", include_str!("../../extras/omp/extensions/fellowship.ts")),
+    // opencode takes omp's file as it is.
+    (r".config\opencode\commands\gandalf.md", OMP_GANDALF),
 ];
+/// agy has no command files: a skill is its slash command. Made from omp's text, so they can't drift.
+const AGY_SKILL: &str = r".gemini\antigravity-cli\skills\gandalf\SKILL.md";
+
+fn agy_gandalf() -> String {
+    // Past the two `---` fences of the frontmatter.
+    let body = OMP_GANDALF.splitn(3, "---").nth(2).unwrap_or_default();
+    let body = body.replace("$ARGUMENTS", "the text after `/gandalf` in the user's message");
+    format!("---\nname: gandalf\ndescription: Only when the user types /gandalf. Don't use for any other request.\n---{body}")
+}
+
+/// Every command file with what it holds.
+fn commands() -> impl Iterator<Item = (&'static str, Cow<'static, str>)> {
+    COMMANDS.into_iter().map(|(name, content)| (name, Cow::Borrowed(content))).chain([(AGY_SKILL, Cow::Owned(agy_gandalf()))])
+}
 /// What earlier versions put in app/ and beside the data.
 const OLD_APP: &[&str] = &[
     "cast.ts", "changes.ts", "clickup.ts", "config.ts", "conflicts.ts", "daily.md", "eye.ts", "fellowship.ts", "font.ts", "forge.ts", "gandalf.ts", "i18n.ts", "icons.ts",
@@ -160,6 +179,7 @@ pub fn run(uninstall: bool, mut args: impl Iterator<Item = String>) -> Result<()
     if options.herdr {
         offer_integrations(&wanted);
     }
+    offer_figcraft(&paths, &wanted);
     wizard::next_steps(&wanted);
     Ok(())
 }
@@ -212,6 +232,41 @@ fn offer_integrations(wanted: &Wanted) {
     }
 }
 
+/// With FigCraft installed, offers each chosen agent its MCP server, only on a typed yes or with
+/// `--yes`. Silent without FigCraft, and for an agent that already has a `figcraft` server.
+fn offer_figcraft(paths: &Paths, wanted: &Wanted) {
+    if !wanted.yes && !wizard::interactive() {
+        return;
+    }
+    let Some(cli) = figcraft::cli() else { return };
+    let (places, dirs) = (figcraft::Places::from_env(&paths.home), figcraft::search_dirs());
+    let mut folder = None;
+    for agent in figcraft::AGENTS {
+        let left_out = !wanted.agents.is_empty() && !wanted.agents.iter().any(|a| a.name == agent);
+        let Some(program) = proc::find_in(agent, &dirs) else { continue };
+        if left_out || places.registered(agent) != Some(false) {
+            continue;
+        }
+        if !wanted.yes {
+            say(t!("install.figcraft", program = agent));
+            let mut answer = String::new();
+            if std::io::stdin().read_line(&mut answer).is_err() || !yes(&answer) {
+                continue;
+            }
+        }
+        let folder = folder.get_or_insert_with(|| figcraft::agent_folder(&paths.home));
+        match figcraft::register(agent, &places, &cli, folder, |args| checked(Command::new(&program).args(args))) {
+            Ok(copies) => {
+                say(t!("install.figcraftDone", program = agent, folder = folder.display()));
+                for copy in copies {
+                    say(t!("install.figcraftBackup", file = copy.display()));
+                }
+            }
+            Err(error) => say(t!("install.figcraftFailed", program = agent, error = error)),
+        }
+    }
+}
+
 fn yes(answer: &str) -> bool {
     matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes" | "ya")
 }
@@ -249,7 +304,7 @@ fn stamp() -> u128 {
 }
 
 /// Copies the file aside as `<name>.bak-<time>` before it is changed.
-fn backup(path: &Path) -> Result<PathBuf, String> {
+pub fn backup(path: &Path) -> Result<PathBuf, String> {
     let mut name = path.as_os_str().to_os_string();
     name.push(format!(".bak-{}", stamp()));
     let copy = PathBuf::from(name);
@@ -272,10 +327,20 @@ fn place_exe(from: &Path, app: &Path) -> Result<PathBuf, String> {
     if std::fs::read(&to).is_ok_and(|old| old == bytes) {
         return Ok(to);
     }
-    if to.exists() {
-        std::fs::rename(&to, app.join(format!("{EXE}.old-{}", stamp()))).map_err(at(&to))?;
+    // Written in full beside it first: a full disk or an antivirus leaves the old program in place.
+    let fresh = app.join(format!("{EXE}.new"));
+    std::fs::write(&fresh, bytes).map_err(at(&fresh))?;
+    let aside = to.exists().then(|| app.join(format!("{EXE}.old-{}", stamp())));
+    if let Some(aside) = &aside {
+        std::fs::rename(&to, aside).map_err(at(&to))?;
     }
-    std::fs::write(&to, bytes).map_err(at(&to))?;
+    if let Err(error) = std::fs::rename(&fresh, &to) {
+        if let Some(aside) = &aside {
+            let _ = std::fs::rename(aside, &to);
+        }
+        let _ = std::fs::remove_file(&fresh);
+        return Err(at(&to)(error));
+    }
     Ok(to)
 }
 
@@ -342,14 +407,46 @@ fn old_command() -> Regex {
     Regex::new(r"(?i)\bnode(\.exe)?\b.*middle-earth").expect("pattern")
 }
 
+/// How many more brackets `line` opens than it closes, outside strings and comments.
+fn brackets(line: &str) -> i32 {
+    let (mut depth, mut quote, mut escaped) = (0, None, false);
+    for c in line.chars() {
+        match (quote, c) {
+            _ if escaped => escaped = false,
+            (Some('"'), '\\') => escaped = true,
+            (Some(open), _) if c == open => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '#') => break,
+            (None, '[') => depth += 1,
+            (None, ']') => depth -= 1,
+            _ => {}
+        }
+    }
+    depth
+}
+
 /// config.toml split into what stands above the first table and the tables that are not ours.
 fn others(current: &str) -> (String, Vec<String>) {
-    let header = Regex::new(r"^\[\[?([\w.-]+)\]\]?[ \t]*(#.*)?$").expect("pattern");
+    // Any table header TOML allows: spaces inside, quoted keys.
+    const KEY: &str = r#"(?:[\w-]+|"(?:[^"\\]|\\.)*"|'[^']*')"#;
+    let header = Regex::new(&format!(r"^\s*\[\[?\s*({KEY}(?:\s*\.\s*{KEY})*)\s*\]\]?\s*(#.*)?$")).expect("pattern");
+    let key = Regex::new(KEY).expect("pattern");
     let mut preamble = String::new();
     let mut blocks: Vec<(String, String)> = Vec::new();
+    // Inside an array written over several lines, a line in brackets is a value.
+    let mut open = 0;
     for line in current.lines() {
-        if let Some(found) = header.captures(line) {
-            blocks.push((found[1].to_string(), String::new()));
+        if let Some(found) = header.captures(line).filter(|_| open == 0) {
+            let name: Vec<&str> = key
+                .find_iter(&found[1])
+                .map(|k| k.as_str())
+                // `["ui"]` is `[ui]`; `["a.b"]` is one key, not a table inside `a`.
+                .map(|k| if k.contains('.') { k } else { k.trim_matches(['"', '\'']) })
+                .collect();
+            blocks.push((name.join("."), String::new()));
+        } else {
+            open = (open + brackets(line)).max(0);
         }
         // Our own heading comment goes with our tables.
         if line.starts_with("# Middle-earth") {
@@ -434,18 +531,18 @@ fn announce_font(call: &str, file: &Path) -> Result<(), String> {
         "Add-Type -Name F -Namespace M -MemberDefinition '[DllImport(\"gdi32.dll\")]public static extern int {call}([MarshalAs(UnmanagedType.LPWStr)]string p);[DllImport(\"user32.dll\")]public static extern bool PostMessage(System.IntPtr h,uint m,System.IntPtr w,System.IntPtr l);'; [void][M.F]::{call}({}); [void][M.F]::PostMessage([IntPtr]0xffff, 0x1D, [IntPtr]::Zero, [IntPtr]::Zero)",
         proc::quote(&file.to_string_lossy())
     );
-    checked(Command::new("powershell").args(["-NoProfile", "-Command", &script]))
+    checked(proc::command("powershell").args(["-NoProfile", "-Command", &script]))
 }
 
 fn checked(command: &mut Command) -> Result<(), String> {
-    let name = command.get_program().to_string_lossy().into_owned();
+    let name = Path::new(command.get_program()).file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let out = proc::output(command, b"", Duration::from_secs(60)).map_err(|e| format!("{name}: {e}"))?;
     if out.ok { Ok(()) } else { Err(format!("{name}: {}", out.stderr.trim())) }
 }
 
 fn register_font(file: &Path) -> Result<(), String> {
     let name = format!("{} (TrueType)", font::FAMILY);
-    checked(Command::new("reg").args(["add", FONT_KEY, "/v", &name, "/t", "REG_SZ", "/d"]).arg(file).arg("/f"))?;
+    checked(proc::command("reg").args(["add", FONT_KEY, "/v", &name, "/t", "REG_SZ", "/d"]).arg(file).arg("/f"))?;
     announce_font("AddFontResourceW", file)
 }
 
@@ -592,9 +689,9 @@ fn holds(file: &Path, text: &str) -> bool {
 /// Writes the slash commands. A different file of the same name is copied aside first.
 fn add_commands(home: &Path) -> Result<(), String> {
     let mut added = false;
-    for (name, content) in COMMANDS {
+    for (name, content) in commands() {
         let file = home.join(name);
-        if holds(&file, content) {
+        if holds(&file, &content) {
             continue;
         }
         if file.exists() {
@@ -704,6 +801,11 @@ fn stop_music(data: &Path) {
 }
 
 pub fn uninstall(paths: &Paths, options: Options) -> Result<(), String> {
+    // Like Herdr's integrations they stay: an entry may be the user's own, and it serves without us.
+    let places = figcraft::Places::from_env(&paths.home);
+    if figcraft::AGENTS.iter().any(|agent| places.registered(agent) == Some(true)) {
+        say(t!("uninstall.figcraft"));
+    }
     let (data, app) = (paths.data(), paths.app());
     if options.herdr {
         // Without a running server there is nothing to close or unlink.
@@ -739,7 +841,7 @@ pub fn uninstall(paths: &Paths, options: Options) -> Result<(), String> {
     if options.font {
         let name = format!("{} (TrueType)", font::FAMILY);
         // Already gone is fine.
-        let _ = checked(Command::new("reg").args(["delete", FONT_KEY, "/v", &name, "/f"]));
+        let _ = checked(proc::command("reg").args(["delete", FONT_KEY, "/v", &name, "/f"]));
     }
     for file in font_files(&paths.fonts()) {
         if options.font {
@@ -750,9 +852,9 @@ pub fn uninstall(paths: &Paths, options: Options) -> Result<(), String> {
         }
     }
     // A command changed since it was written is the person's own now.
-    for (name, content) in COMMANDS {
+    for (name, content) in commands() {
         let file = paths.home.join(name);
-        if holds(&file, content) {
+        if holds(&file, &content) {
             remove(&file);
         }
     }
@@ -765,6 +867,33 @@ pub fn uninstall(paths: &Paths, options: Options) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_shape_of_table_header_ends_ours() {
+        for table in ["[plugins.\"a.b\"]", "[ keys.x ]", "[\"custom\"]", "  [[ keys.command ]] # c", "['theme.mine']"] {
+            let next = themed(&format!("[ui]\nx = 1\n{table}\nmine = true\n"));
+            assert!(next.contains(table.trim()) && next.contains("mine = true"), "{table}: {next}");
+        }
+        // Our own tables however written, and a bracketed line inside an array, are still ours.
+        let next = themed("[ \"ui\" ]\nx = [\n  [\"inner\"]\n]\ny = 2\n");
+        assert!(!next.contains("inner") && !next.contains("y = 2"), "{next}");
+    }
+
+    #[test]
+    fn a_new_exe_that_cannot_be_written_leaves_the_old_one() {
+        let dir = std::env::temp_dir().join(format!("hme-place-{}", std::process::id()));
+        let app = dir.join("app");
+        // A folder where the new file should go makes the write fail.
+        std::fs::create_dir_all(app.join(format!("{EXE}.new"))).unwrap();
+        std::fs::write(app.join(EXE), "old").unwrap();
+        std::fs::write(dir.join("from.exe"), "new").unwrap();
+        assert!(place_exe(&dir.join("from.exe"), &app).is_err());
+        assert_eq!(std::fs::read_to_string(app.join(EXE)).unwrap(), "old");
+        std::fs::remove_dir(app.join(format!("{EXE}.new"))).unwrap();
+        place_exe(&dir.join("from.exe"), &app).unwrap();
+        assert_eq!(std::fs::read_to_string(app.join(EXE)).unwrap(), "new");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     const OLD: &str = r#"# mine
 onboarding = true
@@ -865,7 +994,9 @@ command = "node C:/Users/x/AppData/Roaming/herdr/middle-earth/rail.js --toggle"
         let first = snapshot(&paths);
         install(&paths, options, &source).unwrap();
         assert_eq!(snapshot(&paths), first, "a second install adds no file, not even a backup");
-        assert!(COMMANDS.iter().all(|(name, content)| holds(&paths.home.join(name), content)));
+        assert!(commands().all(|(name, content)| holds(&paths.home.join(name), &content)));
+        let skill = std::fs::read_to_string(paths.home.join(AGY_SKILL)).unwrap();
+        assert!(skill.starts_with("---\nname: gandalf\n") && skill.contains("You are Gandalf") && !skill.contains("$ARGUMENTS"));
         let kept: Vec<_> = std::fs::read_dir(own.parent().unwrap()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("gandalf.md.bak-")).collect();
         assert_eq!(kept.iter().map(|e| std::fs::read_to_string(e.path()).unwrap()).collect::<Vec<_>>(), ["my gandalf"]);
         assert!(data.join("app").join(EXE).exists() && !data.join("app").join("rail.ts").exists());

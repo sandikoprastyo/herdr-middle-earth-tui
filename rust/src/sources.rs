@@ -45,7 +45,7 @@ fn both<A: Send, B>(a: impl FnOnce() -> Result<A, Fail> + Send, b: impl FnOnce()
 }
 
 fn cli(program: &str, args: &[&str], login: &str) -> Result<String, Fail> {
-    let mut command = Command::new(program);
+    let mut command = proc::command(program);
     command.args(args).env("GH_PROMPT_DISABLED", "1");
     let out = proc::output(&mut command, b"", Duration::from_secs(30)).map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound => Fail::from(t!("error.notInstalled", command = program)),

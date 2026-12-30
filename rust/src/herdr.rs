@@ -3,14 +3,14 @@
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub const LABEL: &str = "menu";
 
 pub fn run(args: &[&str]) -> Result<String, String> {
     let program = std::env::var("HERDR_BIN_PATH").unwrap_or_else(|_| "herdr".into());
-    let out = Command::new(program)
+    let out = crate::proc::command(&program)
         .args(args)
         .stdin(Stdio::null()) // the child must not eat our console input
         .creation_flags(CREATE_NO_WINDOW)

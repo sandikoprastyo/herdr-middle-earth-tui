@@ -1,6 +1,6 @@
 //! The Setting panel: every per-machine choice, checked before it is saved.
 use super::*;
-use crate::brain::Brain;
+use crate::brain::{self, Brain};
 use crate::data::{self, config};
 use crate::sources::{self, Fail, Tracker};
 use crate::text;
@@ -8,6 +8,9 @@ use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static CHECKS: AtomicU64 = AtomicU64::new(0);
+
+/// The efforts claude, omp and agy all take; empty leaves it to the agent.
+const EFFORTS: [&str; 6] = ["", "low", "medium", "high", "xhigh", "max"];
 
 /// A choice waiting for confirmation.
 struct Pending {
@@ -18,10 +21,22 @@ struct Pending {
     ok: bool,
 }
 
+/// The list a model is picked from, shown in place of the panel.
+struct Picker {
+    id: u64,
+    title: &'static str,
+    key: &'static str,
+    current: String,
+    /// `None` while the CLIs are still being asked.
+    groups: Option<Vec<brain::Models>>,
+    /// Where the panel was, to return there.
+    scroll: usize,
+}
+
 #[derive(Default)]
 pub struct State {
     pending: Option<Pending>,
-    error: Option<String>,
+    picker: Option<Picker>,
 }
 
 fn forge_name(choice: &str) -> &'static str {
@@ -31,8 +46,13 @@ fn forge_name(choice: &str) -> &'static str {
 impl Ui {
     /// Saves, or says on the panel why nothing was saved.
     fn store(&mut self, patch: Value) -> bool {
-        self.setting.error = data::save(patch).err();
-        self.setting.error.is_none()
+        match data::save(patch) {
+            Ok(()) => true,
+            Err(error) => {
+                self.say(error, BAD);
+                false
+            }
+        }
     }
 
     fn save_setting(&mut self, patch: Value) {
@@ -105,13 +125,17 @@ impl Ui {
 
     /// The Windows dialog for a path setting.
     fn pick_setting(&mut self, key: &'static str, title: &'static str, filter: &'static str, folder: bool) {
-        self.setting.error = None;
+        self.say(t!("notice.picker"), DIM);
         self.background(
             move || proc::pick(title, filter, folder),
             move |ui, picked| match picked {
-                Ok(value) if value.is_empty() => {}
-                Ok(value) => ui.save_setting(json!({ key: value })),
-                Err(error) => ui.setting.error = Some(error),
+                Ok(value) => {
+                    ui.notice = None;
+                    if !value.is_empty() {
+                        ui.save_setting(json!({ key: value }));
+                    }
+                }
+                Err(error) => ui.say(error, BAD),
             },
         );
     }
@@ -120,7 +144,72 @@ impl Ui {
         self.start_input(label, current, move |ui, value| ui.save_setting(json!({ key: if value == "-" { "" } else { value } })));
     }
 
+    fn pick_model(&mut self, title: &'static str, key: &'static str, current: &str) {
+        let id = CHECKS.fetch_add(1, Ordering::Relaxed);
+        self.setting.picker = Some(Picker { id, title, key, current: current.into(), groups: None, scroll: self.scroll });
+        self.scroll = 0;
+        self.background(brain::models, move |ui, groups| {
+            if let Some(picker) = ui.setting.picker.as_mut().filter(|p| p.id == id) {
+                picker.groups = Some(groups);
+            }
+        });
+    }
+
+    fn close_picker(&mut self) {
+        if let Some(picker) = self.setting.picker.take() {
+            self.scroll = picker.scroll;
+        }
+    }
+
+    fn picker_lines(picker: &Picker, width: usize) -> Vec<Line> {
+        let key = picker.key;
+        let choice = |label: &str, value: &str| {
+            let (mark, style) = if picker.current == value { ("●", GOOD) } else { ("○", DIM) };
+            let value = value.to_string();
+            button(format!("{mark} {label}"), style, move |ui| {
+                ui.close_picker();
+                ui.save_setting(json!({ key: value }));
+            })
+        };
+        let mut out = vec![
+            line(picker.title, ACCENT),
+            button(t!("common.cancel"), DIM, Ui::close_picker),
+            choice(t!("set.agentDefault"), ""),
+        ];
+        // A saved name stays as it is; it is only marked when no list has it.
+        let saved = &picker.current;
+        let listed = picker.groups.iter().flatten().any(|g| g.models.iter().any(|(_, value)| value == saved));
+        if !saved.is_empty() && !listed {
+            let mark = if picker.groups.is_some() { t!("set.modelMissing") } else { "" };
+            out.extend(wrapped(&format!("● {saved} {mark}"), width, WARN));
+        }
+        let Some(groups) = &picker.groups else {
+            out.push(line(t!("common.loading"), DIM));
+            return out;
+        };
+        if groups.is_empty() {
+            out.extend(wrapped(t!("set.modelNoCli"), width, WARN));
+            return out;
+        }
+        out.extend(wrapped(t!("set.modelOwn"), width, DIM));
+        for group in groups {
+            out.push(gap());
+            out.push(line(group.title.clone(), ACCENT));
+            if group.title == "claude" {
+                out.extend(wrapped(t!("set.modelFixed"), width, DIM));
+            }
+            if group.models.is_empty() {
+                out.extend(wrapped(t!("set.modelNone"), width, WARN));
+            }
+            out.extend(group.models.iter().map(|(label, value)| choice(label, value)));
+        }
+        out
+    }
+
     pub(super) fn setting_lines(&self, width: usize) -> Vec<Line> {
+        if let Some(picker) = &self.setting.picker {
+            return Ui::picker_lines(picker, width);
+        }
         if let Some(Pending { title, patch, status, ok, .. }) = &self.setting.pending {
             let mut out = vec![line(*title, ACCENT)];
             out.extend(wrapped(status, width, if *ok { GOOD } else { WARN }));
@@ -133,7 +222,7 @@ impl Ui {
         let now = config();
         let mut out = Vec::new();
         let section = |out: &mut Vec<Line>, title: &str, value: &str| {
-            out.push(line(title, ACCENT));
+            out.extend(wrapped(title, width, ACCENT));
             out.extend(wrapped(value, width, "1"));
         };
         let options = |out: &mut Vec<Line>, list: &[(&'static str, &'static str)], current: &str, act: fn(&mut Ui, &'static str)| {
@@ -144,11 +233,6 @@ impl Ui {
             out.push(gap());
         };
         let chosen = |list: &[(&str, &'static str)], value: &str| list.iter().find(|(v, _)| *v == value).map_or(t!("settings.notChosen"), |(_, l)| l);
-        if let Some(error) = &self.setting.error {
-            out.extend(wrapped(error, width, BAD));
-            out.push(gap());
-        }
-
         // Named in both languages, so anyone can find it.
         out.push(line("LANGUAGE / BAHASA", ACCENT));
         options(&mut out, &[("en", "EN · English"), ("id", "ID · Bahasa Indonesia")], if text::language() == 1 { "id" } else { "en" }, |ui, value| {
@@ -161,6 +245,21 @@ impl Ui {
         if brain == "agy" {
             // Above the gap the options end with.
             out.splice(out.len() - 1..out.len() - 1, wrapped(t!("set.brainAgy"), width, WARN));
+        }
+
+        out.push(line(t!("set.models"), ACCENT));
+        for (title, model_key, model, effort_key, effort) in [
+            (t!("set.light"), "lightModel", &now.light_model, "lightEffort", &now.light_effort),
+            (t!("set.heavy"), "heavyModel", &now.heavy_model, "heavyEffort", &now.heavy_effort),
+        ] {
+            let or_default = |value: &str| if value.is_empty() { t!("set.agentDefault").to_string() } else { value.to_string() };
+            section(&mut out, title, &or_default(model));
+            let current = model.clone();
+            out.push(button(t!("set.modelPick"), ACCENT, move |ui| ui.pick_model(title, model_key, &current)));
+            // One button that steps through them: six rows each would bury the panel.
+            let next = EFFORTS[EFFORTS.iter().position(|e| e == effort).map_or(0, |i| (i + 1) % EFFORTS.len())];
+            out.push(button(t!("set.effort", effort = or_default(effort)), DIM, move |ui| ui.save_setting(json!({ effort_key: next }))));
+            out.push(gap());
         }
 
         let forges: [(&str, &str); 3] = [("gh", "GitHub (gh)"), ("glab", "GitLab (glab)"), ("none", t!("settings.none"))];
@@ -186,11 +285,11 @@ impl Ui {
         if now.kanban != "none" {
             section(&mut out, "Token", t!("settings.tokenHelp"));
             // Tokens are never typed into the panel, which would show them.
-            out.push(button(t!("settings.openToken"), DIM, |_| {
+            out.push(button(t!("settings.openToken"), DIM, |ui| {
                 let file = data::env_file();
                 let _ = std::fs::create_dir_all(data::dir());
                 let _ = std::fs::OpenOptions::new().append(true).create(true).open(&file);
-                inbox::edit(&file);
+                ui.edit(&file);
             }));
             out.push(gap());
         }

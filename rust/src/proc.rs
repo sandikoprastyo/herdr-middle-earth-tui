@@ -1,7 +1,10 @@
 //! Running other programs: captured with a time limit, or left to run on their own.
+use std::ffi::c_void;
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
@@ -14,6 +17,45 @@ pub struct Output {
     pub timed_out: bool,
     pub stdout: String,
     pub stderr: String,
+}
+
+fn windows() -> PathBuf {
+    PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()))
+}
+
+/// The program's file in the first of `dirs` that has it, batch shims included. A relative entry
+/// would mean whatever folder we happen to be in, so it is not looked at.
+pub fn find_in(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    let named = Path::new(name).extension().is_some_and(|end| ["exe", "cmd", "bat", "com"].iter().any(|e| end.eq_ignore_ascii_case(e)));
+    dirs.iter()
+        .filter(|dir| dir.is_absolute())
+        .flat_map(|dir| if named { vec![dir.join(name)] } else { ["exe", "cmd", "bat"].map(|end| dir.join(format!("{name}.{end}"))).to_vec() })
+        .find(|file| file.is_file())
+}
+
+/// Windows' own folders, then `PATH`. Never the folder of our own exe or the current one, which
+/// Windows searches first for a bare name: a file left in Downloads would be run.
+pub fn find(name: &str) -> Option<PathBuf> {
+    if Path::new(name).components().count() > 1 {
+        return Path::new(name).is_file().then(|| name.into());
+    }
+    let system = windows().join("System32");
+    let own = [system.join(r"WindowsPowerShell\v1.0"), system, windows()];
+    let path: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    find_in(name, &own).or_else(|| find_in(name, &path))
+}
+
+/// Every program is started by this full path. One that is nowhere gets a path that does not
+/// exist, so starting it says "not found" instead of searching.
+pub fn program(name: &str) -> PathBuf {
+    if Path::new(name).components().count() > 1 {
+        return name.into();
+    }
+    find(name).unwrap_or_else(|| windows().join("System32").join(format!("{name}.exe")))
+}
+
+pub fn command(name: &str) -> Command {
+    Command::new(program(name))
 }
 
 /// Runs without a window, feeding `input`, and kills the program once `limit` passes.
@@ -57,9 +99,69 @@ pub fn output(command: &mut Command, input: &[u8], limit: Duration) -> std::io::
     Ok(out)
 }
 
+static FROM_STATUS_LINE: AtomicBool = AtomicBool::new(false);
+
+/// Herdr runs the status line in a job that ends every child with it, and none may break away.
+/// After this, `detach_self` asks Windows' management service to start the program instead.
+pub fn leave_job() {
+    FROM_STATUS_LINE.store(true, Ordering::Relaxed);
+}
+
+/// One argument as a Windows program reads it back from its command line.
+fn quoted(arg: &str) -> String {
+    let mut out = String::from("\"");
+    let mut slashes = 0;
+    for c in arg.chars() {
+        // Backslashes count double only before a quote.
+        match c {
+            '\\' => slashes += 1,
+            '"' => {
+                out.extend(std::iter::repeat_n('\\', slashes + 1));
+                slashes = 0;
+            }
+            _ => slashes = 0,
+        }
+        out.push(c);
+    }
+    out.extend(std::iter::repeat_n('\\', slashes));
+    out.push('"');
+    out
+}
+
+/// Starts a program with no console, as a child of nobody here. It gets `shell`'s environment and
+/// working directory, as a child of ours would.
+fn start_outside(shell: &mut Command, line: &str) -> std::io::Result<()> {
+    // Without Stop a failed call leaves no result, and `exit $null` would pass for success.
+    // CreateFlags 8 is DETACHED_PROCESS. WMI passes on none of our environment unless it is told.
+    let script = "$ErrorActionPreference = 'Stop'
+        $startup = ([wmiclass]'Win32_ProcessStartup').CreateInstance()
+        $startup.CreateFlags = 8
+        $line = $env:HME_CMD
+        Remove-Item Env:HME_CMD
+        $vars = [Environment]::GetEnvironmentVariables()
+        $startup.EnvironmentVariables = [string[]]@($vars.Keys | ForEach-Object { $_ + '=' + $vars[$_] })
+        $made = ([wmiclass]'Win32_Process').Create($line, [Environment]::CurrentDirectory, $startup)
+        if ($made.ReturnValue -ne 0) { [Console]::Error.WriteLine('Win32_Process.Create returned ' + $made.ReturnValue) }
+        exit $made.ReturnValue";
+    // The line travels in a variable, so nothing in it is read as PowerShell.
+    shell.args(["-NoProfile", "-NonInteractive", "-Command", script]).env("HME_CMD", line);
+    // It takes about a second; Herdr gives the whole status line 20.
+    let out = output(shell, b"", Duration::from_secs(10))?;
+    if out.ok {
+        return Ok(());
+    }
+    let why = if out.timed_out { "timed out" } else { out.stderr.trim() };
+    Err(std::io::Error::other(format!("could not start in the background: {why}")))
+}
+
 /// Starts this same binary as a background job that outlives the menu.
 pub fn detach_self(args: &[&str]) -> std::io::Result<()> {
     crate::console::keep_handles_private();
+    if FROM_STATUS_LINE.load(Ordering::Relaxed) {
+        let exe = std::env::current_exe()?;
+        let line: Vec<String> = std::iter::once(exe.to_string_lossy().as_ref()).chain(args.iter().copied()).map(quoted).collect();
+        return start_outside(&mut command("powershell"), &line.join(" "));
+    }
     Command::new(std::env::current_exe()?)
         .args(args)
         .stdin(Stdio::null())
@@ -70,24 +172,91 @@ pub fn detach_self(args: &[&str]) -> std::io::Result<()> {
         .map(drop)
 }
 
+#[cfg(test)]
+mod quoting_tests {
+    use super::quoted;
+
+    #[test]
+    fn quotes_an_argument_the_way_windows_reads_it_back() {
+        assert_eq!(quoted("a b"), r#""a b""#);
+        assert_eq!(quoted(r#"{"who":"x"}"#), r#""{\"who\":\"x\"}""#);
+        assert_eq!(quoted(r"C:\dir\"), r#""C:\dir\\""#);
+        assert_eq!(quoted(r#"a\"b"#), r#""a\\\"b""#);
+    }
+}
+
 /// Opens a program the person will use; a missing one must not take the menu down.
-pub fn launch(program: &str, args: &[&str]) {
-    let spawned = Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(NEW_PROCESS_GROUP).spawn();
-    if let Err(error) = spawned {
-        eprintln!("{program}: {error}");
-    }
+pub fn launch(program: &str, args: &[&str]) -> Result<(), String> {
+    let spawned = command(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(NEW_PROCESS_GROUP).spawn();
+    spawned.map(drop).map_err(|error| format!("{program}: {error}"))
 }
 
-pub fn browse(url: &str) {
+pub fn browse(url: &str) -> Result<(), String> {
     if url.starts_with("http://") || url.starts_with("https://") {
-        launch("rundll32", &["url.dll,FileProtocolHandler", url]);
+        launch("rundll32", &["url.dll,FileProtocolHandler", url])
+    } else {
+        Err(t!("notice.badLink", url = url))
     }
 }
 
-pub fn copy(text: &str) {
-    // clip.exe reads UTF-16LE with a BOM; anything else mangles non-ASCII.
-    let bytes: Vec<u8> = std::iter::once(0xfeff).chain(text.encode_utf16()).flat_map(u16::to_le_bytes).collect();
-    let _ = output(&mut Command::new("clip"), &bytes, Duration::from_secs(10));
+/// Puts `text` on the clipboard as it is. Not through clip.exe: it keeps a byte order mark as part
+/// of the text, and without one it guesses the encoding and mangles CJK and emoji.
+pub fn copy(text: &str) -> Result<(), String> {
+    set_clipboard(text).map_err(|error| t!("notice.copyFailed", why = error))
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn OpenClipboard(owner: *mut c_void) -> i32;
+    fn EmptyClipboard() -> i32;
+    fn SetClipboardData(format: u32, memory: *mut c_void) -> *mut c_void;
+    fn CloseClipboard() -> i32;
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GlobalAlloc(flags: u32, bytes: usize) -> *mut c_void;
+    fn GlobalLock(memory: *mut c_void) -> *mut u16;
+    fn GlobalUnlock(memory: *mut c_void) -> i32;
+    fn GlobalFree(memory: *mut c_void) -> *mut c_void;
+}
+
+const GMEM_MOVEABLE: u32 = 0x0002;
+const CF_UNICODETEXT: u32 = 13;
+
+fn set_clipboard(text: &str) -> std::io::Result<()> {
+    use std::io::Error;
+    // Another program, such as a clipboard history, may hold it for a moment.
+    let mut tries = 0;
+    while unsafe { OpenClipboard(std::ptr::null_mut()) } == 0 {
+        tries += 1;
+        if tries == 20 {
+            return Err(Error::last_os_error());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let length = text.encode_utf16().count();
+    // SAFETY: the block holds `length` units and the closing zero; once SetClipboardData takes it,
+    // it is Windows' to free.
+    let done = unsafe {
+        let memory = GlobalAlloc(GMEM_MOVEABLE, (length + 1) * 2);
+        let target = if memory.is_null() { std::ptr::null_mut() } else { GlobalLock(memory) };
+        let done = if target.is_null() {
+            Err(Error::last_os_error())
+        } else {
+            for (i, unit) in text.encode_utf16().chain([0]).enumerate() {
+                target.add(i).write(unit);
+            }
+            GlobalUnlock(memory);
+            if EmptyClipboard() == 0 || SetClipboardData(CF_UNICODETEXT, memory).is_null() { Err(Error::last_os_error()) } else { Ok(()) }
+        };
+        if done.is_err() && !memory.is_null() {
+            GlobalFree(memory);
+        }
+        done
+    };
+    unsafe { CloseClipboard() };
+    done
 }
 
 /// A PowerShell literal string. Curly single quotes end one too, so each is doubled.
@@ -113,7 +282,7 @@ pub fn pick(title: &str, filter: &str, folder: bool) -> Result<String, String> {
     let script = format!(
         "Add-Type -AssemblyName System.Windows.Forms; {dialog}; $top = New-Object System.Windows.Forms.Form -Property @{{ TopMost = $true }}; if ($d.ShowDialog($top) -eq 'OK') {{ [Console]::OutputEncoding = [Text.Encoding]::UTF8; $d.$path }}"
     );
-    let out = output(Command::new("powershell").args(["-NoProfile", "-STA", "-Command", &script]), b"", Duration::from_secs(3600));
+    let out = output(command("powershell").args(["-NoProfile", "-STA", "-Command", &script]), b"", Duration::from_secs(3600));
     match out {
         Ok(out) if out.ok => Ok(out.stdout.trim().to_string()),
         _ => Err(t!("common.dialogFailed").into()),
@@ -123,8 +292,9 @@ pub fn pick(title: &str, filter: &str, folder: bool) -> Result<String, String> {
 /// Runs a PowerShell script as Administrator: Windows asks before anything starts.
 pub fn run_elevated(script: &str) -> bool {
     let args = format!("-NoExit -NoProfile -ExecutionPolicy Bypass -File \"{script}\"");
-    let command = format!("Start-Process powershell -Verb RunAs -ArgumentList {}", quote(&args));
-    let out = output(Command::new("powershell").args(["-NoProfile", "-Command", &command]), b"", Duration::from_secs(600));
+    // Elevating a bare name looks in the current folder first.
+    let start = format!("Start-Process {} -Verb RunAs -ArgumentList {}", quote(&program("powershell").to_string_lossy()), quote(&args));
+    let out = output(command("powershell").args(["-NoProfile", "-Command", &start]), b"", Duration::from_secs(600));
     out.is_ok_and(|o| o.ok)
 }
 
@@ -138,6 +308,48 @@ mod tests {
         let script = format!("[Console]::OutputEncoding = [Text.Encoding]::UTF8; Write-Output {}", quote(path));
         let out = output(Command::new("powershell").args(["-NoProfile", "-Command", &script]), b"", Duration::from_secs(60)).unwrap();
         assert_eq!(out.stdout.trim(), path);
+    }
+
+    #[test]
+    fn starts_outside_with_our_environment_and_folder() {
+        let dir = std::env::temp_dir().join(format!("hme-outside-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut shell = Command::new("powershell");
+        shell.env("HME_PROBE", "a b=c").current_dir(&dir);
+        // `set` writes every variable that begins with HME.
+        start_outside(&mut shell, r#"cmd /d /c set HME>seen.txt"#).unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        let mut text = String::new();
+        while text.is_empty() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(100));
+            text = std::fs::read_to_string(dir.join("seen.txt")).unwrap_or_default();
+        }
+        assert!(text.contains("HME_PROBE=a b=c") && !text.contains("HME_CMD"), "{text:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_program_that_cannot_start_outside_is_an_error() {
+        let error = start_outside(&mut Command::new("powershell"), r"C:\no\such\program.exe").unwrap_err().to_string();
+        assert!(error.contains("returned 9"), "{error}");
+    }
+
+    #[test]
+    fn a_program_is_named_by_a_full_path_that_is_not_beside_us() {
+        for name in ["powershell", "reg", "rundll32", "findstr", "explorer.exe", "no-such-program-hme"] {
+            let found = program(name);
+            assert!(found.starts_with(windows()), "{name}: {}", found.display());
+        }
+        assert!(find("no-such-program-hme").is_none());
+        let dir = std::env::temp_dir().join(format!("hme-find-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("hmeshim.cmd"), "@echo ran %1\r\n").unwrap();
+        // A relative entry is never searched; a batch shim is found and can be started.
+        assert_eq!(find_in("hmeshim", &[PathBuf::from("."), PathBuf::new()]), None);
+        let shim = find_in("hmeshim", std::slice::from_ref(&dir)).unwrap();
+        let out = output(Command::new(shim).arg("ok"), b"", Duration::from_secs(30)).unwrap();
+        assert_eq!(out.stdout.trim(), "ran ok");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

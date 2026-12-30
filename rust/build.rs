@@ -71,6 +71,7 @@ fn check_lore(lore: &Value) {
                 }
             };
             assert_eq!(shape("en"), shape("id"), "lore.json: {}: the languages differ in length", entry["key"]);
+            assert_eq!(entry["en"]["skill"].is_string(), entry["id"]["skill"].is_string(), "lore.json: {}: a skill in one language only", entry["key"]);
         }
     }
 }

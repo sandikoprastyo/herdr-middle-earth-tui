@@ -18,6 +18,8 @@ pub struct Text {
     pub title: String,
     pub facts: Vec<(String, String)>,
     pub story: Vec<String>,
+    /// What a character is called in for; only the characters with a role have one.
+    pub skill: Option<String>,
 }
 
 pub struct Entry {
@@ -38,6 +40,7 @@ impl Entry {
             title: text(&v["title"]),
             facts: list(&v["facts"]).iter().map(|f| (text(&f[0]), text(&f[1]))).collect(),
             story: list(&v["story"]).iter().map(text).collect(),
+            skill: v["skill"].as_str().map(String::from),
         };
         Entry {
             key: text(&v["key"]),
@@ -47,6 +50,11 @@ impl Entry {
             reserved: v["reserved"].as_bool().unwrap_or(false),
             texts: [page(&v["en"]), page(&v["id"])],
         }
+    }
+
+    /// Whether `/gandalf` starts agents by this character's key. Such a name is never drawn at random.
+    pub fn has_role(&self) -> bool {
+        self.texts[0].skill.is_some()
     }
 
     /// The wiki text in the chosen language.
@@ -133,11 +141,16 @@ pub struct Config {
     pub auto_report: bool,
     /// "omp" or "claude": the CLI that answers as Gandalf.
     pub brain: String,
+    /// What characters are started with; empty means the agent's own default.
+    pub light_model: String,
+    pub light_effort: String,
+    pub heavy_model: String,
+    pub heavy_effort: String,
 }
 
 fn merged(file: &std::path::Path) -> Map<String, Value> {
     let mut all = Map::new();
-    for key in ["forge", "gitlabHost", "kanban", "jiraUrl", "jiraEmail", "ticketPrefix", "notesDir", "vpnScript", "editor"] {
+    for key in ["forge", "gitlabHost", "kanban", "jiraUrl", "jiraEmail", "ticketPrefix", "notesDir", "vpnScript", "editor", "lightModel", "lightEffort", "heavyModel", "heavyEffort"] {
         all.insert(key.into(), json!(""));
     }
     all.insert("workspace".into(), json!(home().join("Documents").to_string_lossy()));
@@ -174,6 +187,10 @@ pub fn config() -> Config {
         second_eye: on("secondEye"),
         auto_report: on("autoReport"),
         brain: text("brain"),
+        light_model: text("lightModel"),
+        light_effort: text("lightEffort"),
+        heavy_model: text("heavyModel"),
+        heavy_effort: text("heavyEffort"),
     }
 }
 
@@ -251,6 +268,17 @@ mod tests {
         let saved = read_json(&file).unwrap();
         assert_eq!((saved["forge"].as_str(), saved["kanban"].as_str()), (Some("gh"), Some("none")));
         std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn the_eleven_roles_have_a_skill_in_both_languages() {
+        let roles: Vec<_> = heroes().iter().filter(|h| h.has_role()).map(|h| h.key.as_str()).collect();
+        let mut expected = ["gandalf", "aragorn", "legolas", "gimli", "sam", "elrond", "galadriel", "saruman", "bilbo", "merry", "arwen"];
+        let mut sorted = roles.clone();
+        sorted.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(sorted, expected);
+        assert!(heroes().iter().filter(|h| h.has_role()).all(|h| h.texts.iter().all(|t| t.skill.as_deref().is_some_and(|s| !s.is_empty()))));
     }
 
     #[test]

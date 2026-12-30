@@ -18,7 +18,7 @@ The **Changes** menu. Screenshots use sample projects.
 
 ## What you get
 
-- Mordor (dark) and Shire (light) colours, a character name for each agent, a realm name for each space, and notification sounds. A name stays with the agent's session, also after a restart.
+- Mordor (dark) and Shire (light) colours, a character name for each agent, a realm name for each space, and notification sounds. A name stays with the agent's session, also after a restart. Eleven characters have a role (Gandalf, Aragorn, Legolas, Gimli, Sam, Elrond, Galadriel, Saruman, Bilbo, Merry, Arwen): only an agent that `/gandalf` starts under that name, such as `legolas` or `legolas-2`, wears it, and its Wiki page says what it does. Every other agent gets a random name from the rest.
 - A Windows notification when an agent finishes or needs an answer (can be turned off in Settings).
 - In **Worker**: a board with each agent's task, time and last report; a warning when two agents change the same repo; and **Continue last night**, which asks stalled agents to go on after you confirm, and never answers a trust or permission prompt.
 - **Ready to merge**, at the top of **Changes**: worktrees with commits the main branch (the remote's default, else `main` or `master`) does not have, how many, and whether merging would conflict, checked with `git merge-tree` without touching a working tree. **Ask for review** sends the branch's diff to Gandalf. **Merge** appears only without conflicts and with both worktrees clean, asks you to confirm, and checks again before running. It never pushes, forces, resets or removes a branch or worktree. Git hooks are not run. Needs git 2.38+.
@@ -62,7 +62,8 @@ Some features need a particular harness:
 |---|---|
 | Inbox, Files, Write daily, review in Changes, Second pair of eyes | `omp` (the default), `claude` or `agy`, signed in: pick one under **Settings → Gandalf brain**. The menu runs it for you, whichever agent you work in |
 | `/fellowship` | `omp` |
-| `/gandalf`, `/task` | `omp` or `claude` |
+| `/gandalf` | `omp`, `claude`, `agy` or `opencode` |
+| `/task` | `omp` or `claude` |
 
 The installer adds these commands; see [extras/](extras/) for what each one does.
 
@@ -189,7 +190,7 @@ The doctor exits with code 1 only when something needs fixing.
 
 ### What the installer changes
 
-The installer copies the program to `%APPDATA%\herdr\middle-earth\app`, adds the theme to Herdr's `config.toml`, installs the icon font for your user only, adds that font as a fallback in Windows Terminal, and links the menu into Herdr. It also adds `/gandalf` and `/task` to `~\.claude\commands` and `~\.omp\agent\commands`, and `/fellowship` to `~\.omp\agent\extensions`. Restart Windows Terminal and any running agent afterwards.
+The installer copies the program to `%APPDATA%\herdr\middle-earth\app`, adds the theme to Herdr's `config.toml`, installs the icon font for your user only, adds that font as a fallback in Windows Terminal, and links the menu into Herdr. It also adds `/gandalf` and `/task` to `~\.claude\commands` and `~\.omp\agent\commands`, `/fellowship` to `~\.omp\agent\extensions`, and `/gandalf` for `opencode` and `agy` to `~\.config\opencode\commands` and `~\.gemini\antigravity-cli\skills`. Restart Windows Terminal and any running agent afterwards.
 
 It is safe to run again, and that is also how you update. Your notes, settings and tokens are never overwritten. In `config.toml` the `theme` and `ui` tables are replaced; your keys, terminal and other settings stay. A file of yours is copied to `*.bak-*` before it changes.
 
@@ -229,7 +230,8 @@ Open the menu with **Ctrl+Alt+M** (or `Ctrl+B` then `M`) and click **⚙ Setting
 1. **PR & Issue:** pick `gh` or `glab`. The connection is checked before it is saved.
 2. **Kanban:** Jira, ClickUp, Trello, or none. Jira Cloud needs a URL, email and API token. Jira Server/Data Center needs only a URL and a personal access token. Trello needs an API key and a token from <https://trello.com/power-ups/admin>; a card's list is its status, and it counts as done when its due date is ticked or the list is named Done, Selesai or Complete.
 3. **Project folder:** the folder that holds your git repos.
-4. Optional: ticket prefix, notes folder, VPN script, editor.
+4. **Character models:** a light and a heavy model, each with an effort, used when `/gandalf` and `/task` start agents. Empty (the default) leaves both to the agent. **Choose model** lists what `omp models` and `agy models` report, plus Claude Code's documented aliases (it has no list command). A model is only picked from the list; a saved name that is not in it is kept and marked as not available. A name works with the CLI it is listed under. `opencode` takes neither at start.
+5. Optional: ticket prefix, notes folder, VPN script, editor.
 
 Tokens go in `%APPDATA%\herdr\middle-earth\.env` (the **Open token file** button in Settings opens it), never in the panel:
 
@@ -256,11 +258,19 @@ hme-tui doctor
 
 Checks Herdr, git, `omp`, `claude`, `agy`, `gh` and `glab` (installed and signed in), the Herdr integration of each of `omp`, `claude`, `agy` and `opencode` on `PATH`, the icon font, the Windows Terminal profile, the plugin, the configs, whether the VPN script exists, and `claude` hooks whose program is not on `PATH`, and says how to fix each finding. It only reads: the VPN script is never run and no token or `.env` value is printed. It exits with code 1 when something needs fixing.
 
+## FigCraft
+
+If [FigCraft](https://github.com/storytold/figcraft) is installed, `hme-tui install` offers (`[y/N]`, or without asking with `--yes`) to add its MCP server, under the name `figcraft`, to each of `omp`, `claude`, `agy` and `opencode` on your `PATH` (only the ones you ticked). It never installs FigCraft and leaves an existing `figcraft` entry and your other servers alone. A config that changes is first copied to `<name>.bak-<time>`. `hme-tui doctor` notes an agent that does not have it.
+
+The server is `figcraft-cli mcp` with `Documents\ArtCraft\Agents\FigCraft` as its read and write folder. To have agents work in the window you have open, tick **Preferences › Integrations › AI agents…** in FigCraft, then restart the agent; without that they work without a window, in the same folder.
+
 ## Uninstall
 
 ```powershell
 hme-tui uninstall
 ```
+
+The FigCraft MCP entries stay, like the Herdr integrations: remove `figcraft` with each agent's `mcp remove` command, or from `%USERPROFILE%\.omp\agent\mcp.json` for `omp`.
 
 This unlinks the menu, removes the theme from `config.toml`, the font, the Windows Terminal profile, the slash commands you have not changed and the program. Your notes, settings, tokens and songs stay in `%APPDATA%\herdr\middle-earth`; delete that folder to remove them too. The `*.bak-*` files beside `config.toml` hold your earlier theme. A running program cannot delete itself, so one copy is left in `%TEMP%`.
 

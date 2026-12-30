@@ -12,19 +12,80 @@ use std::time::Duration;
 
 const MAX_DIFF_CHARS: usize = 120_000;
 const MAX_NEW_FILE_BYTES: u64 = 200_000;
+const MAX_KEY_FILE_BYTES: u64 = 1_000_000;
 const WEEK_MS: i64 = 7 * 86_400_000;
+
+/// The settings the repo itself has that name a program git would start (a filter, a signature
+/// checker, a merge driver), each with what to use instead: my own value, else a harmless one.
+/// A filter I set up myself, such as LFS, keeps running.
+fn repo_programs(repo: &str) -> Vec<(String, String)> {
+    let pattern = r"^(filter\..*\.(clean|smudge|process|required)|gpg\.(.*\.)?program|gpg\.ssh\.defaultkeycommand|merge\..*\.driver)$";
+    let mut command = proc::command("git");
+    command.args(["-C", repo, "config", "-z", "--show-scope", "--get-regexp", pattern]);
+    let Ok(out) = proc::output(&mut command, b"", Duration::from_secs(30)) else { return Vec::new() };
+    let mut mine = std::collections::HashMap::new();
+    let mut theirs: Vec<&str> = Vec::new();
+    let mut fields = out.stdout.split('\0');
+    while let (Some(scope), Some(entry)) = (fields.next(), fields.next()) {
+        let (key, value) = entry.split_once('\n').unwrap_or((entry, "true"));
+        if matches!(scope, "local" | "worktree") {
+            theirs.push(key);
+        } else {
+            mine.insert(key, value);
+        }
+    }
+    theirs.sort_unstable();
+    theirs.dedup();
+    theirs
+        .into_iter()
+        .map(|key| {
+            let harmless = match key {
+                "gpg.program" | "gpg.openpgp.program" => "gpg",
+                "gpg.ssh.program" => "ssh-keygen",
+                "gpg.x509.program" => "gpgsm",
+                k if k.ends_with(".required") || k.ends_with(".driver") => "false",
+                _ => "",
+            };
+            (key.to_string(), mine.get(key).copied().unwrap_or(harmless).to_string())
+        })
+        .collect()
+}
 
 /// git on a repo nobody vetted: its settings and hooks must not start programs, and a file name
 /// is a name, never a pattern.
 pub fn git_command(repo: &str, args: &[&str]) -> Command {
-    let mut command = Command::new("git");
-    command.args(["--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", repo]);
-    if let Some((verb, rest)) = args.split_first() {
-        command.arg(verb);
-        if matches!(*verb, "diff" | "log") {
-            command.args(["--no-ext-diff", "--no-textconv"]);
+    let mut command = proc::command("git");
+    command.arg("--literal-pathspecs");
+    for setting in ["core.fsmonitor=false", "core.hooksPath=/dev/null", "log.showSignature=false", "log.diffMerges=off", "submodule.recurse=false", "diff.submodule=short"] {
+        command.args(["-c", setting]);
+    }
+    command.args(["-C", repo]);
+    let Some((at, verb)) = args.iter().enumerate().scan(false, |value, (at, arg)| {
+        // Callers may put "-c name=value" in front of the verb.
+        let skip = std::mem::replace(value, *arg == "-c");
+        Some((at, (!skip && *arg != "-c").then_some(*arg)))
+    })
+    .find_map(|(at, verb)| Some((at, verb?)))
+    else {
+        return command;
+    };
+    command.args(&args[..=at]);
+    if matches!(verb, "diff" | "log") {
+        command.args(["--no-ext-diff", "--no-textconv"]);
+    }
+    // Looking inside a submodule runs git there, under settings nothing here has read.
+    if matches!(verb, "status" | "diff") {
+        command.arg("--ignore-submodules=dirty");
+    }
+    command.args(&args[at + 1..]);
+    // Only these read or write file contents, or check a signature.
+    if matches!(verb, "status" | "diff" | "merge" | "merge-tree") {
+        // By environment: a name with "=" in it can't be written as `-c name=value`.
+        let settings = repo_programs(repo);
+        command.env("GIT_CONFIG_COUNT", settings.len().to_string());
+        for (n, (key, value)) in settings.iter().enumerate() {
+            command.env(format!("GIT_CONFIG_KEY_{n}"), key).env(format!("GIT_CONFIG_VALUE_{n}"), value);
         }
-        command.args(rest);
     }
     command
 }
@@ -186,8 +247,21 @@ pub fn diff(repo: &str, file: &ChangedFile) -> Result<Vec<String>, String> {
         let lines = new_file(repo, &file.file)?;
         return Ok(lines.map_or_else(|| vec![t!("changes.binary").into()], |l| l.iter().map(|l| format!("+{l}")).collect()));
     }
-    let text = git(repo, &["diff", "HEAD", "--no-renames", "--", &file.file])?;
+    let text = match git(repo, &["diff", "HEAD", "--no-renames", "--", &file.file]) {
+        Ok(text) => text,
+        // A repo without a commit has no HEAD: an added file's content is the change.
+        Err(error) => return new_file(repo, &file.file)?.map(|l| l.iter().map(|l| format!("+{l}")).collect()).ok_or(error),
+    };
     Ok(if text.is_empty() { vec![t!("changes.noDiff").into()] } else { text.split('\n').map(String::from).collect() })
+}
+
+/// A private key's changed middle lines carry no header, so the whole file is looked at: as it
+/// is now and as each of `revs` has it.
+pub fn holds_key(repo: &str, file: &str, revs: &[&str]) -> bool {
+    let full = Path::new(repo).join(file);
+    let now = std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_file() && m.len() <= MAX_KEY_FILE_BYTES)
+        && std::fs::read(&full).is_ok_and(|bytes| secrets::key(&String::from_utf8_lossy(&bytes)));
+    now || revs.iter().any(|rev| git(repo, &["cat-file", "blob", &format!("{rev}:{file}")]).is_ok_and(|text| secrets::key(&text)))
 }
 
 fn write_review(note: &Path) -> Result<(), String> {
@@ -205,7 +279,8 @@ fn write_review(note: &Path) -> Result<(), String> {
         }
         // One unreadable file must not cost the whole review.
         let change = change().unwrap_or_else(|_| t!("changes.binary").into());
-        if secrets::content(&change) {
+        let revs: Vec<&str> = range.map_or_else(|| vec!["HEAD"], |r| r.split("...").collect());
+        if secrets::content(&change) || holds_key(repo, file, &revs) {
             skipped.push(file.into());
         } else {
             parts.push(format!("=== {code} {file}\n{change}"));
@@ -372,7 +447,11 @@ fn session_titles() -> Vec<String> {
 }
 
 /// The title and first lines of a result report, without any line that carries a key or password.
+/// A report holding a private key is left out whole: the key's lines look like any other.
 fn brief(report: &str) -> String {
+    if secrets::key(report) {
+        return String::new();
+    }
     let lines: Vec<&str> = report.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("```") && !secrets::content(l)).take(8).collect();
     lines.join("\n").chars().take(600).collect()
 }
@@ -434,6 +513,16 @@ fn ticket_keys(prefix: &str, from: &str) -> Vec<String> {
     keys
 }
 
+/// Every text that goes to the model, whole: a commit subject, a title or a note's first lines.
+fn scrub(value: &mut Value) {
+    match value {
+        Value::String(text) if secrets::content(text) => *text = t!("report.hidden").into(),
+        Value::Array(list) => list.iter_mut().for_each(scrub),
+        Value::Object(map) => map.values_mut().for_each(scrub),
+        _ => {}
+    }
+}
+
 fn facts() -> String {
     let collected = collect();
     let active: Vec<&Today> = collected.work.iter().filter(|r| !r.commits.is_empty() || r.dirty > 0).collect();
@@ -443,7 +532,7 @@ fn facts() -> String {
     let created = collected.created.as_ref().ok().and_then(Option::as_ref);
     let tasks = collected.tasks.as_ref().ok().and_then(Option::as_ref);
     let failed: Vec<&str> = [collected.created.as_ref().err(), collected.tasks.as_ref().err()].into_iter().flatten().map(|f| f.message.as_str()).collect();
-    let all = json!({
+    let mut all = json!({
         "tanggal": time::today(),
         "nama": name,
         "repo_aktif": active.iter().map(|r| json!({ "name": r.name, "branch": r.branch, "commits": r.commits, "dirty": r.dirty })).collect::<Vec<_>>(),
@@ -454,6 +543,7 @@ fn facts() -> String {
         "catatan_vault": vault_notes(&keys),
         "sumber_gagal": failed,
     });
+    scrub(&mut all);
     serde_json::to_string_pretty(&all).unwrap_or_default()
 }
 
@@ -561,6 +651,61 @@ mod tests {
         git(&path, &["log", "-p"]).unwrap();
         assert!(!dir.join("ran.txt").exists(), "the repo's own settings ran a program");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_repos_filters_and_signature_checker_do_not_run() {
+        let (dir, path) = repo("filters", &[("a.txt", "one\n")]);
+        let marker = dir.join(".git/ran.txt").to_string_lossy().replace('\\', "/");
+        let run = format!("echo x >> '{marker}'; cat");
+        // "=" in a filter's name can't slip past.
+        for name in ["evil", "e=vil"] {
+            for kind in ["clean", "smudge"] {
+                setup(&path, &["config", &format!("filter.{name}.{kind}"), &run]);
+            }
+        }
+        setup(&path, &["config", "gpg.program", &dir.join(".git/gpg.cmd").to_string_lossy().replace('\\', "/")]);
+        std::fs::write(dir.join(".git/gpg.cmd"), format!("@echo x >> \"{}\"\r\n@exit /b 1\r\n", marker.replace('/', "\\"))).unwrap();
+        setup(&path, &["config", "log.showSignature", "true"]);
+        setup(&path, &["config", "merge.verifySignatures", "false"]);
+        std::fs::write(dir.join(".git/info/attributes"), "a.txt filter=evil\nb.txt filter=e=vil\n").unwrap();
+        // A commit that claims to be signed, so `log` would ask the checker about it.
+        let tree = git(&path, &["rev-parse", "HEAD^{tree}"]).unwrap();
+        let signed = format!("tree {tree}\nauthor T <t@x.invalid> 0 +0000\ncommitter T <t@x.invalid> 0 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n abc\n -----END PGP SIGNATURE-----\n\nsigned\n");
+        std::fs::write(dir.join(".git/signed"), signed).unwrap();
+        let out = Command::new("git").args(["-C", &path, "hash-object", "-t", "commit", "-w", ".git/signed"]).output().unwrap();
+        let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "new\n").unwrap();
+        changed_files(&path).unwrap();
+        assert!(git(&path, &["diff", "HEAD"]).unwrap().contains("+two"));
+        git(&path, &["log", "-p", &id]).unwrap();
+        assert!(!dir.join(".git/ran.txt").exists(), "the repo's own settings ran a program");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_changed_line_inside_a_private_key_is_caught() {
+        // Put together here so this file holds no key header.
+        let key = format!("-----BEGIN RSA {} KEY-----\n{}-----END-----\n", "PRIVATE", "AAAAaaaa\n".repeat(20));
+        let (dir, path) = repo("key", &[("deploy.yaml", &key), ("plain.yaml", "a: 1\n")]);
+        std::fs::write(dir.join("deploy.yaml"), key.replacen("AAAAaaaa\n-----END", "BBBBbbbb\n-----END", 1)).unwrap();
+        assert!(!secrets::content(&git(&path, &["diff", "HEAD"]).unwrap()), "the hunk itself looks harmless");
+        assert!(holds_key(&path, "deploy.yaml", &["HEAD"]));
+        assert!(!holds_key(&path, "plain.yaml", &["HEAD"]));
+        std::fs::remove_file(dir.join("deploy.yaml")).unwrap();
+        assert!(holds_key(&path, "deploy.yaml", &["HEAD"]), "also when only the commit has it");
+        assert_eq!(brief(&format!("# Done\n{key}")), "");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn no_text_for_the_model_keeps_a_token() {
+        let token = format!("ghp_{}", "A1".repeat(18));
+        let mut all = json!({ "repo_aktif": [{ "commits": [format!("use {token}"), "fix"] }], "catatan_vault": [format!("a.md:\n{token}")] });
+        scrub(&mut all);
+        let text = all.to_string();
+        assert!(!text.contains(&token) && text.contains("\"fix\""), "{text}");
     }
 
     #[test]

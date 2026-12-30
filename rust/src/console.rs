@@ -128,6 +128,18 @@ pub fn write(text: &str) {
     }
 }
 
+/// The keys in one read of the console: a sequence such as an arrow or Page Down is one key,
+/// anything else one character.
+pub fn keys(mut chunk: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        let first = chunk.chars().next()?;
+        let sequence = chunk.strip_prefix("\x1b[").and_then(|rest| rest.find(|c: char| c.is_ascii_alphabetic() || c == '~'));
+        let (key, rest) = chunk.split_at(sequence.map_or(first.len_utf8(), |end| end + 3));
+        chunk = rest;
+        Some(key)
+    })
+}
+
 /// Blocks until input arrives; `None` once the console is gone.
 pub fn read() -> Option<String> {
     let mut buffer = [0u16; 512];

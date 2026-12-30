@@ -10,6 +10,7 @@ use crate::{data, proc, sources};
 use regex_lite::Regex;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use crate::wizard;
 use std::process::Command;
 use std::time::Duration;
 
@@ -75,7 +76,7 @@ fn block(file: &Path, body: &str) -> String {
 /// A program that runs outside any agent: without HERDR_* it doesn't report itself as one in the
 /// pane it came from.
 fn program(name: &str) -> Command {
-    let mut command = Command::new(name);
+    let mut command = proc::command(name);
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("HERDR_") {
             command.env_remove(key);
@@ -85,7 +86,7 @@ fn program(name: &str) -> Command {
 }
 
 fn run(command: &mut Command, input: &str, limit: Duration) -> Result<proc::Output, String> {
-    let name = command.get_program().to_string_lossy().into_owned();
+    let name = Path::new(command.get_program()).file_stem().unwrap_or_default().to_string_lossy().into_owned();
     proc::output(command, input.as_bytes(), limit).map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound => t!("error.notInstalled", command = name),
         _ => format!("{name}: {error}"),
@@ -121,7 +122,10 @@ fn extract(file: &Path) -> Result<String, String> {
 /// omp takes pictures as `@file` arguments; everything else is text on stdin.
 fn omp_command(system: &str, images: &[&PathBuf]) -> Command {
     let mut command = program("omp");
-    command.args(["-p", "--no-tools", "--no-session", "--no-skills", "--no-rules", "--no-extensions", "--no-context-files", "--no-lsp", "--no-title", "--system-prompt", system]);
+    // An npm install starts omp through a batch file, which takes no line breaks.
+    let batch = Path::new(command.get_program()).extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+    let system = if batch { system.replace(['\r', '\n'], " ") } else { system.into() };
+    command.args(["-p", "--no-tools", "--no-session", "--no-skills", "--no-rules", "--no-extensions", "--no-context-files", "--no-lsp", "--no-title", "--system-prompt", &system]);
     command.args(images.iter().map(|a| format!("@{}", a.display())));
     command
 }
@@ -171,6 +175,68 @@ fn claude_reply(stdout: &str) -> Result<String, String> {
     let Some(result) = result else { return Err(String::new()) };
     let said = text(&result["result"]).to_string();
     if result["is_error"].as_bool() == Some(true) { Err(said) } else { Ok(said) }
+}
+
+/// The models one CLI offers, for the picker in Setting.
+pub struct Models {
+    /// The CLI, and for omp the provider.
+    pub title: String,
+    /// (what the picker shows, what is saved). Empty when the CLI could not list any.
+    pub models: Vec<(String, String)>,
+}
+
+/// Claude Code has no command that lists models. These are the aliases its model docs give
+/// (code.claude.com/docs/en/model-config).
+const CLAUDE_ALIASES: [&str; 4] = ["sonnet", "opus", "haiku", "fable"];
+
+/// What the installed CLIs offer. A CLI that is not installed is left out; opencode takes no
+/// model when it starts, so it is not asked.
+pub fn models() -> Vec<Models> {
+    let listed = |name: &str, args: &[&str]| run(program(name).args(args), "", CHECK).ok().filter(|out| out.ok).map(|out| out.stdout);
+    let (omp, agy, claude) = std::thread::scope(|s| {
+        let omp = s.spawn(|| wizard::found("omp").then(|| listed("omp", &["models", "--json"]).map_or_else(Vec::new, |out| omp_models(&out))));
+        let agy = s.spawn(|| wizard::found("agy").then(|| listed("agy", &["models"]).map_or_else(Vec::new, |out| agy_models(&out))));
+        (omp.join().ok().flatten(), agy.join().ok().flatten(), wizard::found("claude"))
+    });
+    let mut all = Vec::new();
+    if claude {
+        let models = CLAUDE_ALIASES.map(|alias| (alias.to_string(), alias.to_string())).to_vec();
+        all.push(Models { title: "claude".into(), models });
+    }
+    match omp {
+        Some(groups) if groups.is_empty() => all.push(Models { title: "omp".into(), models: Vec::new() }),
+        Some(groups) => all.extend(groups),
+        None => {}
+    }
+    if let Some(models) = agy {
+        all.push(Models { title: "agy".into(), models });
+    }
+    all
+}
+
+/// `omp models --json`, grouped by provider so the narrow panel shows the model's own name.
+fn omp_models(json: &str) -> Vec<Models> {
+    let all: Value = serde_json::from_str(json).unwrap_or_default();
+    let mut groups: Vec<Models> = Vec::new();
+    for model in all["models"].as_array().into_iter().flatten() {
+        let (provider, id, selector) = (text(&model["provider"]), text(&model["id"]), text(&model["selector"]));
+        if id.is_empty() || selector.is_empty() {
+            continue;
+        }
+        let title = format!("omp · {provider}");
+        let entry = (id.to_string(), selector.to_string());
+        match groups.iter_mut().find(|g| g.title == title) {
+            Some(group) => group.models.push(entry),
+            None => groups.push(Models { title, models: vec![entry] }),
+        }
+    }
+    groups
+}
+
+/// `agy models` prints `slug    Label` lines (antigravity.google/docs/cli/headless).
+fn agy_models(out: &str) -> Vec<(String, String)> {
+    let row = Regex::new(r"^([a-z0-9][a-z0-9._-]*)(?:\s{2,}|\t)\S").expect("pattern");
+    out.lines().filter_map(|line| row.captures(line)).map(|m| (m[1].to_string(), m[1].to_string())).collect()
 }
 
 impl Brain {
@@ -291,6 +357,16 @@ impl Brain {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lists_models_from_what_the_clis_print() {
+        let omp = r#"{"models":[{"provider":"a","id":"one","selector":"a/one"},{"provider":"b","id":"two","selector":"b/two"},{"provider":"a","id":"three","selector":"a/three"}]}"#;
+        let groups: Vec<_> = omp_models(omp).into_iter().map(|g| (g.title, g.models.into_iter().map(|m| m.1).collect::<Vec<_>>())).collect();
+        assert_eq!(groups, [("omp · a".to_string(), vec!["a/one".to_string(), "a/three".to_string()]), ("omp · b".to_string(), vec!["b/two".to_string()])]);
+        assert!(omp_models("not json").is_empty());
+        let agy = "Fetching available models...\r\ngemini-4-neon-high            Gemini Neon (High)\r\nError: Eligibility check failed: verify your account\r\n";
+        assert_eq!(agy_models(agy), [("gemini-4-neon-high".to_string(), "gemini-4-neon-high".to_string())]);
+    }
 
     fn args(command: &Command) -> Vec<String> {
         command.get_args().map(|a| a.to_string_lossy().into_owned()).collect()

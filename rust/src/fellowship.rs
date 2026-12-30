@@ -1,4 +1,5 @@
 //! The Fellowship board, the repo collision guard and "Lanjutkan semalam".
+use crate::needs;
 use crate::herdr::{self, list, text};
 use crate::sessions::Session;
 use crate::{data, status};
@@ -148,6 +149,11 @@ pub fn resume(pane: &str) -> Result<Option<&'static str>, String> {
     }
     if asking(&herdr::screen(pane)?) {
         return Ok(Some(t!("resume.asking")));
+    }
+    // A half-written draft would go out together with the message.
+    let styled = herdr::screen_ansi(pane)?;
+    if matches!(needs::of(text(&agent["agent"]), text(&agent["agent_status"]), &styled, asking), Some(needs::Need::Unsent(_))) {
+        return Ok(Some(t!("resume.unsent")));
     }
     // Herdr refuses this too when it knows the agent is blocked.
     herdr::report("agent.prompt", json!({ "target": pane, "text": t!("prompt.goOn") }), &["agent", "prompt", pane, t!("prompt.goOn")])?;

@@ -95,6 +95,8 @@ fn safe(line: String) -> String {
     if secrets::content(&line) {
         return t!("report.hidden").into();
     }
+    // A commit subject must not bring up the VPN button under a note signed as Gandalf.
+    let line = line.replace("[[VPN]]", "[VPN]");
     match line.char_indices().nth(LINE_CHARS) {
         Some((cut, _)) => format!("{}…", &line[..cut]),
         None => line,
@@ -156,7 +158,7 @@ fn compose(who: &str, since: u64, cwd: &str, session: Option<&Session>, handoff:
 }
 
 /// True for the first to ask about this turn of this pane, also across runs at the same moment.
-fn claim(dir: &Path, pane: &str, turn: u64) -> bool {
+pub fn claim(dir: &Path, pane: &str, turn: u64) -> bool {
     let pane: String = pane.chars().filter(char::is_ascii_alphanumeric).collect();
     std::fs::create_dir_all(dir).is_ok() && std::fs::File::create_new(dir.join(format!("{pane}-{turn}"))).is_ok()
 }
@@ -256,6 +258,7 @@ mod tests {
         // Put together here so this file holds nothing shaped like a real token.
         let token = format!("ghp_{}", "A1".repeat(18));
         assert!(!safe(format!("fix: use {token}")).contains(&token));
+        assert_eq!(safe("fix [[VPN]]".into()), "fix [VPN]");
         assert_eq!(untested("Belum dites: klik UI"), Some("klik UI".into()));
         assert_eq!(untested("all good"), None);
         let _ = std::fs::remove_dir_all(dir);

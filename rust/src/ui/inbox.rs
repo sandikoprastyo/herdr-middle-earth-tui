@@ -57,7 +57,7 @@ impl Ui {
                 notes::ask(&file, job);
                 self.open_note = Some(file);
             }
-            Err(error) => eprintln!("{error}"),
+            Err(error) => self.say(error, BAD),
         }
         self.refresh_inbox();
     }
@@ -70,10 +70,10 @@ impl Ui {
             button(t!("note.new"), ACCENT, |ui| ui.start_input(t!("note.newLabel"), "", |ui, text| ui.start_note(text, "gandalf"))),
             button(t!("note.writeInEditor"), ACCENT, |ui| match notes::create("") {
                 Ok(file) => {
-                    edit(&file);
+                    ui.edit(&file);
                     ui.open_note = Some(file);
                 }
-                Err(error) => eprintln!("{error}"),
+                Err(error) => ui.say(error, BAD),
             }),
             gap(),
         ];
@@ -116,22 +116,26 @@ impl Ui {
             Ok(file) => {
                 notes::ask(&file, "gandalf");
                 self.open_note = Some(file);
-                self.file_error = None;
                 self.scroll = 0;
             }
-            Err(error) => self.file_error = Some(error),
+            Err(error) => self.say(error, BAD),
         }
         self.refresh_inbox();
     }
 
     fn pick_file(&mut self) {
         let types = notes::TYPES.map(|t| format!("*.{t}")).join(";");
+        self.say(t!("notice.picker"), DIM);
         self.background(
             move || proc::pick(t!("file.dialog"), &format!("{}|{types}", t!("file.filter")), false),
             |ui, picked| match picked {
-                Ok(source) if source.is_empty() => {}
-                Ok(source) => ui.attach(&source),
-                Err(error) => ui.file_error = Some(error),
+                Ok(source) => {
+                    ui.notice = None;
+                    if !source.is_empty() {
+                        ui.attach(&source);
+                    }
+                }
+                Err(error) => ui.say(error, BAD),
             },
         );
     }
@@ -145,10 +149,6 @@ impl Ui {
             button(t!("file.drop"), ACCENT, |ui| ui.start_input(t!("file.dropLabel"), "", Ui::attach)),
             gap(),
         ];
-        if let Some(error) = &self.file_error {
-            out.extend(wrapped(error, width, BAD));
-            out.push(gap());
-        }
         if self.input.is_some() {
             return out;
         }
@@ -212,14 +212,14 @@ impl Ui {
         let file = note.file.clone();
         if let Some(last) = note.turns.iter().rfind(|t| t.who == "Gandalf") {
             let answer = without_mark(&last.text);
-            out.push(button(t!("note.copy"), ACCENT, move |_| proc::copy(&answer)));
+            out.push(button(t!("note.copy"), ACCENT, move |ui| ui.report(proc::copy(&answer), t!("notice.copied"))));
         }
         let reply_to = file.clone();
         out.push(button(t!("note.reply"), ACCENT, move |ui| {
             let file = reply_to.clone();
-            ui.start_input(t!("note.replyLabel"), "", move |_, text| match notes::append(&file, "Lu", text) {
+            ui.start_input(t!("note.replyLabel"), "", move |ui, text| match notes::append(&file, "Lu", text) {
                 Ok(()) => notes::ask(&file, "gandalf"),
-                Err(error) => eprintln!("{error}"),
+                Err(error) => ui.say(error, BAD),
             });
         }));
         let mine = note.turns.iter().rfind(|t| t.who == "Lu").map_or("", |t| t.text.as_str());
@@ -230,22 +230,22 @@ impl Ui {
             let file = file.clone();
             out.push(button(t!("note.edit"), ACCENT, move |ui| {
                 let (file, attached) = (file.clone(), attached.clone());
-                ui.start_input(t!("note.editLabel"), &typed, move |_, text| {
+                ui.start_input(t!("note.editLabel"), &typed, move |ui, text| {
                     let whole = if attached.is_empty() { text.to_string() } else { format!("{attached}\n{text}") };
                     match notes::rewrite(&file, &whole) {
                         Ok(()) => notes::ask(&file, notes::job_of(&file)),
-                        Err(error) => eprintln!("{error}"),
+                        Err(error) => ui.say(error, BAD),
                     }
                 });
             }));
         }
         let to_edit = file.clone();
-        out.push(button(t!("note.openInEditor"), DIM, move |_| edit(&to_edit)));
+        out.push(button(t!("note.openInEditor"), DIM, move |ui| ui.edit(&to_edit)));
         if self.deleting {
             out.push(line(t!("note.deleteAsk"), BAD));
             out.push(button(t!("note.deleteYes"), BAD, move |ui| {
                 if let Err(error) = notes::parse(&file).and_then(|note| notes::remove(&note)) {
-                    eprintln!("{error}");
+                    ui.say(error, BAD);
                 }
                 ui.open_note = None;
                 ui.deleting = false;
@@ -260,8 +260,8 @@ impl Ui {
         }
         out
     }
-}
 
-pub fn edit(file: &Path) {
-    proc::launch(&data::editor(), &[&file.to_string_lossy()]);
+    pub(super) fn edit(&mut self, file: &Path) {
+        self.report(proc::launch(&data::editor(), &[&file.to_string_lossy()]), t!("notice.editor"));
+    }
 }

@@ -1,6 +1,7 @@
 //! Wiki pages: pixel art drawn with half blocks, facts, then the story; and the page's own tab.
 use crate::data::{self, Entry};
 use crate::sprite::{Pixels, sprite};
+use crate::width::{cut, wrap};
 use crate::{console, text};
 use regex_lite::Regex;
 use std::sync::mpsc::channel;
@@ -30,39 +31,35 @@ fn blocks(pixels: &Pixels) -> Vec<String> {
         .collect()
 }
 
-fn wrap(text: &str, width: usize) -> Vec<String> {
-    let mut lines = vec![String::new()];
-    for word in text.split(' ') {
-        let last = lines.last_mut().expect("never empty");
-        if !last.is_empty() && last.chars().count() + word.chars().count() + 1 > width {
-            lines.push(word.into());
-        } else {
-            if !last.is_empty() {
-                last.push(' ');
-            }
-            last.push_str(word);
-        }
-    }
-    lines
-}
-
 pub fn page(key: &str, rare: bool, width: usize, pixels: bool) -> Vec<String> {
     let Some(entry) = data::find(key) else { return vec![String::new(), format!("  {}", t!("wiki.notFound", key = key))] };
     let words = entry.text();
     let hero: Option<&Entry> = data::heroes().iter().find(|h| h.key == key);
     let rare_name = hero.and_then(|h| h.rare.as_deref());
     let name = rare_name.filter(|_| rare).unwrap_or(&entry.name);
-    let art = blocks(&sprite(&if hero.is_some() && rare { format!("{key}-rare") } else { key.into() }));
+    let mut art = blocks(&sprite(&if hero.is_some() && rare { format!("{key}-rare") } else { key.into() }));
     let art_width = sprite(key).len();
-    let beside = width >= art_width + 40;
-    let text_width = width.saturating_sub(4 + if beside { art_width + 3 } else { 0 }).clamp(20, 76);
-    let body_width = width.saturating_sub(4).min(76);
+    // A drawing that does not fit is left out: half of one says nothing.
+    if art_width + 2 > width {
+        art.clear();
+    }
+    let beside = !art.is_empty() && width >= art_width + 40;
+    let body_width = width.saturating_sub(4).clamp(1, 76);
+    let text_width = if beside { width.saturating_sub(4 + art_width + 3).min(76) } else { body_width };
 
-    let mut head = vec![paint(ACCENT, &format!("{}  {}", data::icon(entry, hero.is_some() && rare, pixels), name.to_uppercase()))];
+    let title = format!("{}  {}", data::icon(entry, hero.is_some() && rare, pixels), name.to_uppercase());
+    let mut head: Vec<String> = wrap(&title, text_width).iter().map(|l| paint(ACCENT, l)).collect();
     head.extend(wrap(&words.title, text_width).iter().map(|l| paint(DIM, l)));
     head.push(String::new());
+    // Too narrow for two columns: each fact's name goes above its value.
+    let stacked = text_width < 30;
     for (label, value) in &words.facts {
-        for (i, part) in wrap(value, text_width.saturating_sub(15)).iter().enumerate() {
+        if stacked {
+            head.extend(wrap(label, text_width).iter().map(|l| paint(DIM, l)));
+            head.extend(wrap(value, text_width.saturating_sub(2)).iter().map(|l| format!("  {l}")));
+            continue;
+        }
+        for (i, part) in wrap(value, text_width - 15).iter().enumerate() {
             head.push(format!("{} {part}", paint(DIM, &format!("{:<14}", if i == 0 { label.as_str() } else { "" }))));
         }
     }
@@ -80,13 +77,18 @@ pub fn page(key: &str, rare: bool, width: usize, pixels: bool) -> Vec<String> {
     }
     out.push(String::new());
     out.push(format!("  {}", paint(DIM, &"─".repeat(body_width))));
+    if let Some(skill) = &words.skill {
+        out.push(String::new());
+        out.push(format!("  {}", paint(ACCENT, t!("wiki.skill"))));
+        out.extend(wrap(skill, body_width).iter().map(|l| format!("  {l}")));
+    }
     for paragraph in &words.story {
         out.push(String::new());
         out.extend(wrap(paragraph, body_width).iter().map(|l| format!("  {l}")));
     }
     if let Some(rare_name) = rare_name.filter(|_| !rare) {
         out.push(String::new());
-        out.push(format!("  {}", paint(DIM, &t!("wiki.rareEdition", name = rare_name))));
+        out.extend(wrap(&t!("wiki.rareEdition", name = rare_name), body_width).iter().map(|l| format!("  {}", paint(DIM, l))));
     }
     out.push(String::new());
     out
@@ -107,9 +109,9 @@ impl Tab {
         self.scroll = self.scroll.min(lines.len().saturating_sub(visible));
         let mut shown: Vec<String> = lines.into_iter().skip(self.scroll).take(visible).collect();
         shown.resize(visible, String::new());
-        let footer: String = t!("wiki.footer").chars().take(width.saturating_sub(1)).collect();
+        let footer = cut(t!("wiki.footer"), width.saturating_sub(1));
         shown.push(paint(DIM, &footer));
-        let body: Vec<String> = shown.iter().map(|l| format!("{l}\x1b[K")).collect();
+        let body: Vec<String> = shown.iter().map(|l| format!("{}\x1b[K", cut(l, width))).collect();
         console::write(&format!("\x1b[H{}", body.join("\r\n")));
     }
 
@@ -120,7 +122,7 @@ impl Tab {
 }
 
 fn quit() -> ! {
-    console::write("\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l");
+    console::write("\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?7h\x1b[?1049l");
     std::process::exit(0);
 }
 
@@ -129,7 +131,7 @@ pub fn run(key: Option<String>, rare: bool) {
     let key = key.or_else(|| std::env::var("HME_WIKI").ok()).unwrap_or_default();
     let rare = rare || std::env::var("HME_RARE").is_ok_and(|v| v == "1");
     console::raw_mode();
-    console::write("\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h");
+    console::write("\x1b[?1049h\x1b[?7l\x1b[?25l\x1b[?1000h\x1b[?1006h");
     let (send, inbox) = channel();
     std::thread::spawn(move || {
         while let Some(chunk) = console::read() {
@@ -154,14 +156,19 @@ pub fn run(key: Option<String>, rare: bool) {
                     }
                 }
             }
-            Ok(data) => match data.as_str() {
-                "q" | "\x1b" | "\x03" => quit(),
-                "\x1b[A" | "k" => tab.scroll_by(-1),
-                "\x1b[B" | "j" => tab.scroll_by(1),
-                "\x1b[5~" => tab.scroll_by(-10),
-                "\x1b[6~" | " " => tab.scroll_by(10),
-                _ => {}
-            },
+            // Held keys arrive several in one read.
+            Ok(data) => {
+                for key in console::keys(&data) {
+                    match key {
+                        "q" | "\x1b" | "\x03" => quit(),
+                        "\x1b[A" | "k" => tab.scroll_by(-1),
+                        "\x1b[B" | "j" => tab.scroll_by(1),
+                        "\x1b[5~" => tab.scroll_by(-10),
+                        "\x1b[6~" | " " => tab.scroll_by(10),
+                        _ => {}
+                    }
+                }
+            }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
             Err(_) => {}
         }
@@ -181,6 +188,25 @@ pub fn run(key: Option<String>, rare: bool) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_role_page_shows_its_skill_even_when_narrow() {
+        for entry in crate::data::heroes().iter().filter(|h| h.has_role()) {
+            let shown = super::page(&entry.key, false, 36, false).iter().map(|l| l.trim()).collect::<Vec<_>>().join(" ");
+            assert!(shown.contains(entry.text().skill.as_deref().unwrap()), "{}", entry.key);
+        }
+    }
+
+    #[test]
+    fn no_page_runs_past_a_narrow_panel() {
+        for entry in crate::data::heroes().iter().chain(crate::data::realms()) {
+            for width in [14, 18, 26, 36, 56] {
+                for line in super::page(&entry.key, false, width, false) {
+                    assert!(crate::width::cells(&line) <= width, "{} at {width}: {line}", entry.key);
+                }
+            }
+        }
+    }
+
     #[test]
     fn draws_every_page() {
         for entry in crate::data::heroes().iter().chain(crate::data::realms()) {

@@ -3,6 +3,7 @@
 use crate::data::{self, Entry};
 use crate::eye;
 use crate::herdr::{self, list, text};
+use crate::proc;
 use crate::text::{at, fill, index};
 use regex_lite::Regex;
 use serde_json::{Map, Value, json};
@@ -10,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, Hasher};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const USAGE_EVERY_MS: u64 = 5 * 60_000;
@@ -23,17 +24,25 @@ pub fn now() -> u64 {
 }
 
 fn write_json(path: &Path, value: &Value) -> Result<(), String> {
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, value.to_string()).and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| format!("{}: {e}", path.display()))
+    // Runs overlap, so each has its own temporary file.
+    data::write_atomic(path, value.to_string()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn random() -> u64 {
     std::collections::hash_map::RandomState::new().build_hasher().finish()
 }
 
-/// Gandalf answers the Inbox, so no ordinary agent takes his name.
+/// The names drawn at random: a character with a role (Gandalf among them) is only worn by an
+/// agent started under its key.
 fn pool() -> Vec<&'static Entry> {
-    data::heroes().iter().filter(|h| h.key != "gandalf" && !h.reserved).collect()
+    data::heroes().iter().filter(|h| !h.has_role() && !h.reserved).collect()
+}
+
+/// The character an agent's name asks for: `legolas`, or `legolas-2` for a second one.
+fn role(agent: &Value) -> Option<&'static Entry> {
+    let name = text(&agent["name"]);
+    let key = name.rsplit_once('-').filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).map_or(name, |(key, _)| key);
+    data::heroes().iter().find(|h| h.key == key && h.has_role())
 }
 
 // Sessions that are gone are remembered, newest first, so they keep their name when resumed.
@@ -73,13 +82,22 @@ fn cast_member(cast: &mut Map<String, Value>, agent: &Value, alive: &HashSet<&st
             }
         }
     }
-    let mut member = member.filter(|m| pool.iter().any(|h| h.name == text(&m["hero"]))).unwrap_or_else(|| {
+    let role = role(agent);
+    let keeps = |m: &Value| match role {
+        Some(hero) => text(&m["hero"]) == hero.name,
+        None => pool.iter().any(|h| h.name == text(&m["hero"])),
+    };
+    let mut member = member.filter(keeps).unwrap_or_else(|| {
+        let rare = random() % 10 == 0;
+        if let Some(hero) = role {
+            return json!({ "hero": hero.name, "rare": rare });
+        }
         // Fewest first, counting only the agents here now.
         let used: Vec<&str> = alive.iter().filter_map(|k| cast.get(*k)?["hero"].as_str()).collect();
         let count = |name: &str| used.iter().filter(|u| **u == name).count();
         let fewest = pool.iter().map(|h| count(&h.name)).min().unwrap_or(0);
         let free: Vec<_> = pool.iter().filter(|h| count(&h.name) == fewest).collect();
-        json!({ "hero": free[random() as usize % free.len()].name, "rare": random() % 10 == 0 })
+        json!({ "hero": free[random() as usize % free.len()].name, "rare": rare })
     });
     member["terminal"] = json!(terminal);
     member["seen"] = json!(at);
@@ -104,17 +122,10 @@ fn toast_body(place: &str, title: &str) -> String {
 
 /// A silent Windows notification.
 fn toast(title: &str, body: &str) -> Result<(), String> {
-    Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", include_str!("../data/toast.ps1")])
-        .env("HME_TITLE", title)
-        .env("HME_BODY", body)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .status()
-        .map(drop)
-        .map_err(|e| format!("powershell: {e}"))
+    let mut command = proc::command("powershell");
+    command.args(["-NoProfile", "-NonInteractive", "-Command", include_str!("../data/toast.ps1")]).env("HME_TITLE", title).env("HME_BODY", body);
+    // Herdr gives the whole status line 20 seconds.
+    proc::output(&mut command, b"", Duration::from_secs(10)).map(drop).map_err(|e| format!("powershell: {e}"))
 }
 
 // Statuslines sit at the bottom, so only the last lines count, newest first.
@@ -163,7 +174,7 @@ fn journey(minutes: f64) -> &'static str {
 
 fn update_agent(agent: &Value, member: &Value, place: &str, pixels: bool) -> Result<(), String> {
     let hero_name = text(&member["hero"]);
-    let Some(hero) = pool().into_iter().find(|h| h.name == hero_name) else { return Ok(()) };
+    let Some(hero) = data::heroes().iter().find(|h| h.name == hero_name) else { return Ok(()) };
     let rare = member["rare"].as_bool().unwrap_or(false) && hero.rare.is_some();
     let name = format!("{} {}", data::icon(hero, rare, pixels), if rare { hero.rare.as_deref().unwrap_or(hero_name) } else { hero_name });
     let kind = text(&agent["agent"]);
@@ -221,6 +232,7 @@ fn update_agent(agent: &Value, member: &Value, place: &str, pixels: bool) -> Res
 }
 
 pub fn run() -> Result<(), String> {
+    crate::proc::leave_job();
     let dir = data::dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let (agents, workspaces) = std::thread::scope(|s| {
@@ -240,6 +252,8 @@ pub fn run() -> Result<(), String> {
     let config = data::config();
     let (second_eye, auto_report) = (config.second_eye, config.auto_report);
     let mut toasts = Vec::new();
+    let mut background = Vec::new();
+    let mut looks = Vec::new();
 
     for agent in agents {
         cast_member(&mut members, agent, &alive, now());
@@ -261,20 +275,18 @@ pub fn run() -> Result<(), String> {
         let finished = (before == "working" && (status == "done" || status == "idle")) || (before == "blocked" && status == "done");
         let rare = member["rare"].as_bool().unwrap_or(false);
         let hero = text(&member["hero"]).to_string();
-        let who = pool().into_iter().find(|h| h.name == hero).and_then(|h| h.rare.as_deref().filter(|_| rare)).unwrap_or(&hero);
+        let who = data::heroes().iter().find(|h| h.name == hero).and_then(|h| h.rare.as_deref().filter(|_| rare)).unwrap_or(&hero);
         if notify && (blocked || finished) {
             let title = if blocked { t!("toast.blocked", who = who) } else { t!("toast.done", who = who) };
             toasts.push((title, text(&agent["workspace_id"]), text(&agent["terminal_title_stripped"])));
         }
-        if second_eye && finished && let Some(turn) = eye::request(agent, who, member["reviewed"].as_u64()) {
-            member["reviewed"] = json!(turn);
+        if second_eye && finished {
+            looks.push((agent, who.to_string()));
         }
         if auto_report && finished {
             // Its own process: git may take longer than Herdr gives the status line.
             let job = json!({ "agent": agent, "who": who, "began": member["began"] }).to_string();
-            if let Err(error) = crate::proc::detach_self(&["report", &job]) {
-                eprintln!("{error}");
-            }
+            background.push(vec!["report".to_string(), job]);
         }
     }
 
@@ -292,6 +304,19 @@ pub fn run() -> Result<(), String> {
             realm_reports.push((id, label.clone()));
         }
         places.insert(id, label);
+    }
+
+    // Saved before anything slow: a run killed halfway must not find the same turn finishing again
+    // and announce it, or ask about it, a second time.
+    state["cast"] = Value::Object(members.clone());
+    state["realms"] = Value::Object(realms);
+    write_json(&state_file, &state)?;
+
+    let usage_file = dir.join("usage.json");
+    let usage = data::read_json(&usage_file).unwrap_or_else(|| json!({ "at": 0, "text": "" }));
+    if now().saturating_sub(usage["at"].as_u64().unwrap_or(0)) > USAGE_EVERY_MS {
+        write_json(&usage_file, &json!({ "at": now(), "text": text(&usage["text"]) }))?;
+        background.push(vec!["status".to_string(), "--usage".to_string()]);
     }
 
     // A pane can close between the listing and the report; the rest must still go through.
@@ -312,22 +337,21 @@ pub fn run() -> Result<(), String> {
                 herdr::report("workspace.report_metadata", params, &["workspace", "report-metadata", id, "--source", "middle-earth", "--token", &format!("realm={label}")])
             }));
         }
+        // In one job, one after another: two notes made at once could get the same name.
+        jobs.push(s.spawn(|| {
+            looks.iter().for_each(|(agent, who)| eye::request(agent, who));
+            Ok(())
+        }));
+        // Each start takes about a second; one after another they could outlast Herdr's time limit.
+        for args in &background {
+            jobs.push(s.spawn(move || crate::proc::detach_self(&args.iter().map(String::as_str).collect::<Vec<_>>()).map_err(|e| e.to_string())));
+        }
         for job in jobs {
             if let Ok(Err(error)) = job.join() {
                 eprintln!("{error}");
             }
         }
     });
-    state["cast"] = Value::Object(members);
-    state["realms"] = Value::Object(realms);
-    write_json(&state_file, &state)?;
-
-    let usage_file = dir.join("usage.json");
-    let usage = data::read_json(&usage_file).unwrap_or_else(|| json!({ "at": 0, "text": "" }));
-    if now().saturating_sub(usage["at"].as_u64().unwrap_or(0)) > USAGE_EVERY_MS {
-        write_json(&usage_file, &json!({ "at": now(), "text": text(&usage["text"]) }))?;
-        refresh_in_background();
-    }
 
     let count = |s: &str| agents.iter().filter(|a| text(&a["agent_status"]) == s).count();
     let parts: Vec<String> = LINE
@@ -340,24 +364,11 @@ pub fn run() -> Result<(), String> {
     Ok(())
 }
 
-fn refresh_in_background() {
-    // Herdr waits for our output pipe to close; the child must not inherit it.
-    crate::console::keep_handles_private();
-    let Ok(exe) = std::env::current_exe() else { return };
-    let _ = Command::new(exe)
-        .args(["status", "--usage"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn();
-}
-
 /// `hme-tui status --usage`: asks `claude` how much of the plan is used.
 pub fn refresh_usage() -> Result<(), String> {
     let out_file = data::dir().join("usage.out");
     let file = std::fs::File::create(&out_file).map_err(|e| e.to_string())?;
-    let mut child = Command::new("claude")
+    let mut child = proc::command("claude")
         .args(["-p", "/usage", "--safe-mode", "--no-session-persistence", "--output-format", "json"])
         .stdin(Stdio::null())
         .stdout(file)
@@ -413,6 +424,24 @@ mod tests {
         let line = claude_status(r#"{"model":{"display_name":"Opus"},"context_window":{"used_percentage":12.4}}"#);
         assert_eq!(line.unwrap(), "Opus · ctx 12%");
         assert_eq!(claude_status(r#"{"model":{"display_name":"Opus"},"context_window":{"used_percentage":null}}"#).unwrap(), "Opus · ctx 0%");
+    }
+
+    #[test]
+    fn a_role_name_is_the_character_and_nobody_else_draws_it() {
+        let agent = |id: usize, name: &str| json!({ "terminal_id": format!("t{id}"), "name": name });
+        let roles = |hero: &str| data::heroes().iter().any(|h| h.has_role() && h.name == hero);
+        let mut cast = Map::new();
+        // A name drawn before it became a role, and one stored for an agent that now has a role.
+        cast.insert("t0".into(), json!({ "hero": "Saruman" }));
+        cast.insert("t1".into(), json!({ "hero": "Frodo" }));
+        let agents: Vec<Value> = ["", "legolas", "legolas-2", "gandalf", "menu-feedback", "legolas-x"].iter().enumerate().map(|(i, name)| agent(i, name)).chain((6..40).map(|i| agent(i, ""))).collect();
+        let alive: HashSet<&str> = agents.iter().map(key_of).collect();
+        for a in &agents {
+            cast_member(&mut cast, a, &alive, 1);
+        }
+        let hero = |id: usize| cast[&format!("t{id}")]["hero"].as_str().unwrap();
+        assert_eq!((hero(1), hero(2), hero(3)), ("Legolas", "Legolas", "Gandalf"));
+        assert!([0, 4, 5].into_iter().chain(6..40).all(|i| !roles(hero(i))));
     }
 
     #[test]

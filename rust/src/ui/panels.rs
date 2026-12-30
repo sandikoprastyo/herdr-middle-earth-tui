@@ -28,6 +28,15 @@ pub struct Merging {
     pub result: Option<Option<Result<String, String>>>,
 }
 
+impl Merging {
+    /// Takes the outcome only when it answers this candidate's running merge.
+    pub fn accept(&mut self, path: &str, tip: &str, result: Result<String, String>) {
+        if self.candidate.path == path && self.candidate.tip == tip && matches!(self.result, Some(None)) {
+            self.result = Some(Some(result));
+        }
+    }
+}
+
 impl Data {
     /// Drops what carries words, to be fetched again in another language.
     pub fn forget(&mut self) {
@@ -140,6 +149,17 @@ impl Ui {
         }
         out.push(button(t!("common.cancel"), DIM, close_resume));
         out
+    }
+
+    /// Empties what is shown first: an unchanged answer would look like a dead button.
+    pub(super) fn reload(&mut self) {
+        match self.view() {
+            "PR" | "Issue" | "Kanban" => self.data.board = None,
+            "Ringkasan" => self.data.summary = None,
+            "Changes" => (self.data.changes, self.data.merges) = (None, None),
+            _ => {}
+        }
+        self.load();
     }
 
     /// Not queued behind the Herdr jobs: a slow server must not hold up resizing and focus.
@@ -269,11 +289,14 @@ impl Ui {
             }
             out.push(gap());
         }
-        out.push(line(t!("wiki.characters"), ACCENT));
-        for hero in data::heroes() {
-            out.push(wiki_link(hero, clip(&format!("{} {}", data::icon(hero, false, pixels), hero.name), width), false, "0"));
+        let (skilled, others) = listed_heroes();
+        for (title, group) in [(t!("wiki.skilled"), skilled), (t!("wiki.others"), others)] {
+            out.push(line(title, ACCENT));
+            for hero in group {
+                out.push(wiki_link(hero, clip(&format!("{} {}", data::icon(hero, false, pixels), hero.name), width), false, "0"));
+            }
+            out.push(gap());
         }
-        out.push(gap());
         out.push(line(t!("wiki.places"), ACCENT));
         for realm in data::realms() {
             out.push(wiki_link(realm, clip(&format!("{} {}", data::icon(realm, false, pixels), realm.name), width), false, "0"));
@@ -282,16 +305,19 @@ impl Ui {
     }
 
     fn set_music(&mut self, patch: serde_json::Value) {
-        music::set(patch);
+        if let Err(error) = music::set(patch) {
+            self.say(error, BAD);
+        }
     }
 
     fn add_song(&mut self) {
+        self.say(t!("notice.picker"), DIM);
         self.background(music::pick_song, |ui, picked| {
-            ui.music_error = None;
+            ui.notice = None;
             match picked.and_then(|source| if source.is_empty() { Ok(None) } else { music::add(&source).map(Some) }) {
                 Ok(Some(file)) => ui.set_music(json!({ "on": true, "track": file })),
                 Ok(None) => {}
-                Err(error) => ui.music_error = Some(error),
+                Err(error) => ui.say(error, BAD),
             }
         });
     }
@@ -315,7 +341,7 @@ impl Ui {
             set(t!("music.louder").into(), DIM, volume(10)),
             gap(),
             button(t!("music.add"), ACCENT, Ui::add_song),
-            button(t!("music.folder"), DIM, |_| music::open_folder()),
+            button(t!("music.folder"), DIM, |ui| ui.report(music::open_folder(), t!("notice.folder"))),
             gap(),
             line(t!("music.film"), ACCENT),
         ]);
@@ -323,12 +349,8 @@ impl Ui {
         for (title, id) in music::film() {
             out.push(button(clip(&format!("↗ {title}"), narrow), DIM, move |ui| {
                 ui.set_music(json!({ "on": false }));
-                proc::browse(&format!("https://www.youtube.com/watch?v={id}"));
+                ui.report(proc::browse(&format!("https://www.youtube.com/watch?v={id}")), t!("notice.browser"));
             }));
-        }
-        if let Some(error) = &self.music_error {
-            out.push(gap());
-            out.extend(wrapped(error, width, BAD));
         }
         out
     }
@@ -342,4 +364,29 @@ fn wiki_link(entry: &'static data::Entry, label: String, rare: bool, style: &'st
         ui.page = Some((&entry.key, rare));
         ui.scroll = 0;
     })
+}
+
+/// The order the Wiki lists those with a skill in; one not named here follows them.
+const SKILLED_ORDER: [&str; 11] = ["gandalf", "aragorn", "legolas", "gimli", "sam", "elrond", "galadriel", "saruman", "bilbo", "merry", "arwen"];
+
+/// The characters as the Wiki lists them: those with a skill, then the rest as they are stored.
+/// Only for showing: names are drawn from `data::heroes` itself.
+fn listed_heroes() -> (Vec<&'static data::Entry>, Vec<&'static data::Entry>) {
+    let (mut skilled, others): (Vec<_>, Vec<_>) = data::heroes().iter().partition(|h| h.has_role());
+    skilled.sort_by_key(|h| SKILLED_ORDER.iter().position(|key| *key == h.key).unwrap_or(SKILLED_ORDER.len()));
+    (skilled, others)
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::*;
+
+    #[test]
+    fn the_wiki_lists_skilled_characters_first_with_gandalf_leading() {
+        let (skilled, others) = listed_heroes();
+        let keys = |list: &[&'static data::Entry]| list.iter().map(|h| h.key.as_str()).collect::<Vec<_>>();
+        assert_eq!(keys(&skilled), SKILLED_ORDER);
+        let stored: Vec<_> = data::heroes().iter().filter(|h| !h.has_role()).map(|h| h.key.as_str()).collect();
+        assert_eq!(keys(&others), stored);
+    }
 }

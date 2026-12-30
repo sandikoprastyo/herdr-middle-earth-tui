@@ -4,8 +4,8 @@
 use crate::{console, data, proc, text};
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
+use crate::width::{cells, cut, wrap};
 
 pub struct Program {
     /// Its name on `PATH`.
@@ -81,7 +81,7 @@ pub fn interactive() -> bool {
 }
 
 pub fn found(program: &str) -> bool {
-    proc::output(Command::new("where").arg(program), b"", Duration::from_secs(30)).is_ok_and(|out| out.ok)
+    proc::find(program).is_some()
 }
 
 /// One list to move through: arrows or j/k, Space to tick or untick when several may be chosen,
@@ -135,17 +135,6 @@ impl Menu {
     }
 }
 
-/// The keys in one read of the console: an arrow is one key, anything else one character.
-fn keys(mut chunk: &str) -> impl Iterator<Item = &str> {
-    std::iter::from_fn(move || {
-        let first = chunk.chars().next()?;
-        let arrow = chunk.starts_with("\x1b[") && chunk.as_bytes().get(2).is_some_and(u8::is_ascii_alphabetic);
-        let (key, rest) = chunk.split_at(if arrow { 3 } else { first.len_utf8() });
-        chunk = rest;
-        Some(key)
-    })
-}
-
 const GOLD: &str = "38;2;224;166;64";
 const EMBER: &str = "38;2;240;102;58";
 const MOSS: &str = "38;2;143;160;90";
@@ -156,8 +145,14 @@ fn paint(style: &str, text: &str) -> String {
     format!("\x1b[{style}m{text}\x1b[0m")
 }
 
+/// Columns a line may take: the last one is left free, so nothing wraps.
+fn room() -> usize {
+    console::size().map_or(80, |s| s.0).saturating_sub(1)
+}
+
 pub fn banner() {
     console::colors();
+    let room = room();
     let art = [
         (EMBER, r"                        .-''-."),
         (EMBER, r"                       (  ()  )"),
@@ -168,11 +163,14 @@ pub fn banner() {
         (MOSS, r"  /___/___/_/____\_\__\______\_/__\_/____\_\__\"),
     ];
     println!();
-    for (style, line) in art {
-        println!("{}", paint(style, line));
+    // A drawing cut in half says nothing.
+    if art.iter().all(|(_, line)| cells(line) <= room) {
+        for (style, line) in art {
+            println!("{}", paint(style, line));
+        }
     }
-    println!("\n{}", paint(&format!("1;{GOLD}"), "          M I D D L E  -  E A R T H"));
-    println!("{}\n", paint(DIM, "                 for the Herdr TUI"));
+    println!("\n{}", cut(&paint(&format!("1;{GOLD}"), "          M I D D L E  -  E A R T H"), room));
+    println!("{}\n", cut(&paint(DIM, "                 for the Herdr TUI"), room));
 }
 
 enum Picked {
@@ -182,22 +180,38 @@ enum Picked {
     Cancel,
 }
 
-/// Draws a list until Enter, back (when there is a step to go back to) or cancel.
-fn select(title: &str, rows: &[(&str, String)], chosen: &[usize], many: bool, back: bool) -> Picked {
+/// Draws a list until Enter, back (when there is a step to go back to) or cancel. With `above`,
+/// which prints what stands over the list, each redraw starts on a cleared screen: a window that
+/// changed width rewraps old lines, and counting back over them would leave ghosts. Without it,
+/// what is on screen (an installer's output) stays.
+fn select(above: Option<&dyn Fn()>, title: &str, rows: &[(&str, String)], chosen: &[usize], many: bool, back: bool) -> Picked {
     let mut menu = Menu::new(rows.len(), chosen, many);
-    println!("{}", paint(&format!("1;{GOLD}"), &format!("  {title}")));
     let mut help = String::from(if many { t!("wizard.helpMany") } else { t!("wizard.helpOne") });
     if back {
         help = format!("{help} · {}", t!("wizard.helpBack"));
     }
-    println!("{}", paint(DIM, &format!("  {help}")));
+    let head = || {
+        let width = room();
+        for part in wrap(title, width.saturating_sub(2)) {
+            println!("  {}", paint(&format!("1;{GOLD}"), &part));
+        }
+        for part in wrap(&help, width.saturating_sub(2)) {
+            println!("  {}", paint(DIM, &part));
+        }
+    };
+    if above.is_none() {
+        head();
+    }
     let mut warn = false;
     let mut drawn = 0;
     console::with_raw(|| {
         loop {
-            // A line that wraps would break the redraw.
-            let width = console::size().map_or(80, |s| s.0).saturating_sub(1);
-            if drawn > 0 {
+            let width = room();
+            if let Some(above) = above {
+                print!("\x1b[2J\x1b[H");
+                above();
+                head();
+            } else if drawn > 0 {
                 print!("\x1b[{drawn}F\x1b[J");
             }
             for (i, (label, hint)) in rows.iter().enumerate() {
@@ -208,19 +222,18 @@ fn select(title: &str, rows: &[(&str, String)], chosen: &[usize], many: bool, ba
                     (false, _, true) => "(o)",
                     (false, _, false) => "( )",
                 };
-                let head = format!("  {} {mark} {label:<18}", if here { "›" } else { " " });
-                let hint: String = hint.chars().take(width.saturating_sub(head.chars().count() + 1)).collect();
+                let start = format!("  {} {mark} {label:<18}", if here { "›" } else { " " });
                 let style = if here { format!("1;{EMBER}") } else if menu.ticked[i] { MOSS.into() } else { SAND.into() };
-                println!("{} {}", paint(&style, &head), paint(DIM, &hint));
+                println!("{}", cut(&format!("{} {}", paint(&style, &start), paint(DIM, hint)), width));
             }
             drawn = rows.len();
             if warn {
-                println!("{}", paint(EMBER, &format!("  {}", t!("wizard.needOne"))));
+                println!("{}", cut(&paint(EMBER, &format!("  {}", t!("wizard.needOne"))), width));
                 drawn += 1;
             }
             let _ = std::io::stdout().flush();
             let Some(input) = console::read() else { return Picked::Cancel };
-            for key in keys(&input) {
+            for key in console::keys(&input) {
                 match menu.key(key) {
                     Press::Stay => warn = false,
                     Press::Empty => warn = true,
@@ -274,26 +287,25 @@ pub fn ask(wanted: &mut Wanted, herdr: bool) -> bool {
     let mut at = 0;
     loop {
         // One step to a screen, so going back leaves nothing stale above.
-        print!("\x1b[2J\x1b[H");
-        banner();
+        let above: Option<&dyn Fn()> = Some(&banner);
         let back = at > 0;
         let picked = match steps[at] {
             Step::Language => {
                 let rows: Vec<_> = LANGUAGES.iter().map(|(_, label)| (*label, String::new())).collect();
-                select(&step(1, "Language / Bahasa"), &rows, &[language], false, back)
+                select(above, &step(1, "Language / Bahasa"), &rows, &[language], false, back)
             }
             Step::Agent => {
                 let rows: Vec<_> = AGENTS.iter().zip(have_agent).map(|(a, have)| (a.label, state(have))).collect();
-                select(&step(2, t!("wizard.agent")), &rows, &agents, true, back)
+                select(above, &step(2, t!("wizard.agent")), &rows, &agents, true, back)
             }
             Step::Git => {
                 let rows: Vec<_> = FORGES.iter().zip(have_forge).map(|(f, have)| (f.label, state(have))).collect();
-                select(&step(3, t!("wizard.git")), &rows, &[forge], false, back)
+                select(above, &step(3, t!("wizard.git")), &rows, &[forge], false, back)
             }
             Step::Kanban => {
                 let hints = [t!("wizard.jira"), t!("wizard.clickup"), t!("wizard.trello")];
                 let rows: Vec<_> = KANBANS.iter().zip(hints).map(|((_, label), hint)| (*label, hint.to_string())).collect();
-                select(&step(4, "Kanban"), &rows, &[kanban], false, back)
+                select(above, &step(4, "Kanban"), &rows, &[kanban], false, back)
             }
             Step::Confirm => {
                 wanted.language = Some(LANGUAGES[language].0);
@@ -306,9 +318,12 @@ pub fn ask(wanted: &mut Wanted, herdr: bool) -> bool {
                 if steps.contains(&Step::Kanban) {
                     wanted.kanban = Some(KANBANS[kanban].0);
                 }
-                summary(wanted, herdr);
                 let rows = [t!("wizard.go"), t!("wizard.back"), t!("wizard.cancel")].map(|label| (label, String::new()));
-                match select(t!("wizard.confirm"), &rows, &[0], false, back) {
+                let above = || {
+                    banner();
+                    summary(wanted, herdr);
+                };
+                match select(Some(&above), t!("wizard.confirm"), &rows, &[0], false, back) {
                     Picked::Rows(row) if row[0] == 0 => return true,
                     Picked::Rows(row) if row[0] == 1 => Picked::Back(Vec::new()),
                     Picked::Back(rows) => Picked::Back(rows),
@@ -337,15 +352,23 @@ pub fn ask(wanted: &mut Wanted, herdr: bool) -> bool {
 
 /// What is about to happen, with every command that would run.
 fn summary(wanted: &Wanted, herdr: bool) {
-    let row = |name: &str, value: String| println!("  {} {}", paint(DIM, &format!("{name:<10}")), paint(SAND, &value));
+    let width = room();
+    // Wrapped, not cut: what would be installed and the commands that run must be read in full.
+    let row = |name: &str, value: String| {
+        for (i, part) in wrap(&value, width.saturating_sub(13)).iter().enumerate() {
+            println!("  {} {}", paint(DIM, &format!("{:<10}", if i == 0 { name } else { "" })), paint(SAND, part));
+        }
+    };
     row("Agent CLI", wanted.agents.iter().map(|a| a.label).collect::<Vec<_>>().join(", "));
     row("Git", wanted.forge.map_or("", |f| f.label).into());
     row("Kanban", KANBANS.iter().find(|k| Some(k.0) == wanted.kanban).map_or("", |k| k.1).into());
     let missing: Vec<_> = needed(wanted, herdr).into_iter().filter(|p| !found(p.name)).collect();
     if !missing.is_empty() {
-        println!("\n  {}", paint(GOLD, t!("wizard.commands")));
+        println!("\n{}", cut(&paint(GOLD, &format!("  {}", t!("wizard.commands"))), width));
         for program in missing {
-            println!("    {}", paint(DIM, program.command));
+            for part in wrap(program.command, width.saturating_sub(4)) {
+                println!("    {}", paint(DIM, &part));
+            }
         }
     }
     println!();
@@ -363,7 +386,7 @@ fn needed(wanted: &Wanted, herdr: bool) -> Vec<&'static Program> {
 /// An installer adds to the user's `PATH` in the registry, which this process read at its start.
 fn refresh_path() {
     let script = "[Environment]::GetEnvironmentVariable('Path','User') + ';' + [Environment]::GetEnvironmentVariable('Path','Machine')";
-    let mut command = Command::new("powershell");
+    let mut command = proc::command("powershell");
     command.args(["-NoProfile", "-Command", script]);
     let saved = proc::output(&mut command, b"", Duration::from_secs(30)).map(|o| o.stdout).unwrap_or_default();
     let have = std::env::var_os("PATH").unwrap_or_default();
@@ -394,7 +417,7 @@ fn install_program(program: &Program, yes: bool) -> bool {
     // PowerShell reports success after a failed download or a failed winget unless told otherwise.
     // `try` catches those without changing how the vendor's script itself handles errors.
     let script = format!("try {{ {command} }} catch {{ Write-Output $_; exit 1 }}; exit $LASTEXITCODE");
-    let _ = Command::new("powershell").args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script]).status();
+    let _ = proc::command("powershell").args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script]).status();
     refresh_path();
     // What counts is whether it can be started, not the exit code.
     let there = found(program.name);
@@ -428,7 +451,7 @@ pub fn provide(wanted: &Wanted, herdr: bool, ask: bool) -> Result<(), String> {
             if spare {
                 rows.push((t!("wizard.skip"), String::new()));
             }
-            match select(program.name, &rows, &[0], false, false) {
+            match select(None, program.name, &rows, &[0], false, false) {
                 Picked::Rows(row) if row[0] == 0 => {}
                 Picked::Rows(row) if row[0] == 2 => break,
                 _ => return Err(t!("wizard.stopped", program = program.name)),
@@ -453,7 +476,7 @@ pub fn front_door() -> Door {
     }
     rows.push((t!("wizard.doorQuit"), String::new()));
     let quit = rows.len() - 1;
-    match select(t!("wizard.welcome"), &rows, &[0], false, false) {
+    match select(Some(&banner), t!("wizard.welcome"), &rows, &[0], false, false) {
         Picked::Rows(row) if row[0] == 0 => Door::Install,
         Picked::Rows(row) if row[0] == 1 && quit == 2 => Door::Helper,
         _ => Door::Quit,
@@ -464,9 +487,7 @@ pub fn front_door() -> Door {
 pub fn hand_over(exe: &Path) {
     let prompt = t!("wizard.prompt", exe = exe.display());
     println!("{}\n", paint(SAND, &prompt));
-    // clip.exe reads UTF-16 as such, so a folder with other letters survives.
-    let wide: Vec<u8> = prompt.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    if proc::output(&mut Command::new("clip"), &wide, Duration::from_secs(10)).is_ok_and(|o| o.ok) {
+    if proc::copy(&prompt).is_ok() {
         println!("{}", paint(MOSS, t!("wizard.copied")));
     }
 }
@@ -491,7 +512,7 @@ mod tests {
     use super::*;
 
     fn press(menu: &mut Menu, input: &str) -> Vec<Press> {
-        keys(input).map(|k| menu.key(k)).collect()
+        crate::console::keys(input).map(|k| menu.key(k)).collect()
     }
 
     #[test]

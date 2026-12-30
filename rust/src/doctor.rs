@@ -2,12 +2,12 @@
 //! reads: nothing is written or started but version and sign-in checks, and no output of theirs,
 //! no token and no .env line is ever printed.
 use crate::brain::Brain;
+use crate::figcraft;
 use crate::herdr::{self, list, text};
 use crate::install::{self, Paths};
 use crate::{data, font, proc, wizard};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 /// Long enough for a slow server; one behind a VPN that is off never answers.
@@ -145,7 +145,7 @@ fn version(said: &str) -> Option<(u32, u32, u32)> {
 }
 
 fn run(program: &str, args: &[&str]) -> Option<proc::Output> {
-    proc::output(Command::new(program).args(args).env("GH_PROMPT_DISABLED", "1"), b"", LIMIT).ok()
+    proc::output(proc::command(program).args(args).env("GH_PROMPT_DISABLED", "1"), b"", LIMIT).ok()
 }
 
 fn installed(report: &mut Report, name: &str, least: (u32, u32, u32), fix: &str) {
@@ -224,6 +224,22 @@ fn integrations(report: &mut Report, dirs: &[PathBuf]) {
         match herdr::integration_state(&status, name) {
             Some(state) if herdr::integration_current(state) => report.ok(t!("doctor.integration", name = program)),
             Some(_) => report.bad(t!("doctor.noIntegration", name = program), format!("herdr integration install {name}")),
+            None => {}
+        }
+    }
+}
+
+/// Only with FigCraft installed: which agents on `PATH` have its MCP server. Not having it is fine.
+fn design(report: &mut Report, dirs: &[PathBuf]) {
+    if figcraft::cli().is_none() {
+        return;
+    }
+    let Ok(paths) = Paths::from_env() else { return };
+    let places = figcraft::Places::from_env(&paths.home);
+    for agent in figcraft::AGENTS.into_iter().filter(|a| find(a, dirs).is_some()) {
+        match places.registered(agent) {
+            Some(true) => report.ok(t!("doctor.figcraft", name = agent)),
+            Some(false) => report.note(t!("doctor.noFigcraft", name = agent), t!("doctor.fixFigcraft")),
             None => {}
         }
     }
@@ -320,6 +336,7 @@ pub fn check() -> bool {
     installed(&mut report, "git", GIT_LEAST, "winget install --id Git.Git -e");
     tools(&mut report, &dirs);
     integrations(&mut report, &dirs);
+    design(&mut report, &dirs);
     match Paths::from_env() {
         Ok(paths) => setup(&mut report, &paths),
         Err(error) => report.bad(error, t!("doctor.fixInstall")),

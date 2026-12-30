@@ -27,6 +27,14 @@ static CONTENT: LazyLock<Regex> = LazyLock::new(|| {
     .expect("pattern")
 });
 
+static KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----").expect("pattern"));
+
+/// A private key's first line. A key runs over many lines, and only this one gives it away, so
+/// whole files and whole reports are checked for it.
+pub fn key(text: &str) -> bool {
+    KEY.is_match(text)
+}
+
 /// A path, with forward slashes, whose file is secret by its name.
 pub fn file(path: &str) -> bool {
     NAME.is_match(path)

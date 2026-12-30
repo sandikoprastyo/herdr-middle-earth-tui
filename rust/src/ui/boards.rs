@@ -2,6 +2,7 @@
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 use crate::data::{self, config};
+use crate::width::cells;
 use crate::herdr::text;
 use crate::sources::{self, Fail};
 use super::panels::Merging;
@@ -107,7 +108,7 @@ impl Ui {
     }
 
     pub(super) fn board_lines(&self, width: usize) -> Vec<Line> {
-        let reload = button(t!("common.reload"), DIM, |ui| ui.load());
+        let reload = button(t!("common.reload"), DIM, Ui::reload);
         let loaded = match &self.data.board {
             None => return vec![line(t!("common.loading"), DIM)],
             Some(Err(fail)) => {
@@ -132,7 +133,7 @@ impl Ui {
                 out.push(line(format!("  {}", t!("board.empty")), DIM));
             }
             for entry in entries {
-                let open = |url: String| move |_: &mut Ui| proc::browse(&url);
+                let open = |url: String| move |ui: &mut Ui| ui.report(proc::browse(&url), t!("notice.browser"));
                 out.push(link(clip(&entry.head, width), "0", open(entry.url.clone())));
                 out.push(link(clip(&format!("  {}", entry.title), width), DIM, open(entry.url.clone())));
             }
@@ -233,7 +234,7 @@ impl Ui {
         if !loaded.usage.is_empty() {
             out.push(row(loaded.usage.clone(), DIM));
         }
-        out.extend([gap(), button(t!("daily.button"), ACCENT, Ui::make_daily), button(t!("common.reload"), DIM, |ui| ui.load())]);
+        out.extend([gap(), button(t!("daily.button"), ACCENT, Ui::make_daily), button(t!("common.reload"), DIM, Ui::reload)]);
         out
     }
 
@@ -248,11 +249,12 @@ impl Ui {
         let Some(merging) = self.data.merging.as_mut().filter(|m| m.result.is_none()) else { return };
         merging.result = Some(None);
         let candidate = merging.candidate.clone();
+        let (path, tip) = (candidate.path.clone(), candidate.tip.clone());
         self.background(
             move || merge::run(&candidate),
-            |ui, result| {
+            move |ui, result| {
                 if let Some(merging) = &mut ui.data.merging {
-                    merging.result = Some(Some(result));
+                    merging.accept(&path, &tip, result);
                 }
             },
         );
@@ -394,14 +396,7 @@ impl Ui {
             }
             for f in &repo.files {
                 let count = format!(" +{} -{}", f.added, f.removed);
-                let room = width.saturating_sub(count.chars().count() + 2);
-                // Keep the end of a long path: the file name matters most.
-                let length = f.file.chars().count();
-                let name = if length > room {
-                    format!("…{}", f.file.chars().skip(length.saturating_sub(room.saturating_sub(1))).collect::<String>())
-                } else {
-                    f.file.clone()
-                };
+                let name = crate::width::tail(&f.file, width.saturating_sub(cells(&count) + 2));
                 let (path, title, file) = (repo.path.clone(), repo.name.clone(), f.clone());
                 out.push(link(format!("{} {name}{count}", f.code), "0", move |ui| ui.open_diff(path.clone(), title.clone(), file.clone())));
             }
@@ -427,7 +422,7 @@ impl Ui {
             }
             out.push(gap());
         }
-        out.push(button(t!("common.reload"), DIM, |ui| ui.load()));
+        out.push(button(t!("common.reload"), DIM, Ui::reload));
         out
     }
 }
@@ -435,6 +430,26 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_late_merge_of_another_candidate_is_dropped() {
+        let candidate = merge::Candidate {
+            repo: "r".into(),
+            path: "b".into(),
+            branch: "b".into(),
+            base: "main".into(),
+            tip: "2".into(),
+            commits: 1,
+            conflicts: Vec::new(),
+            target: None,
+            blocked: None,
+        };
+        let mut merging = Merging { candidate, result: Some(None) };
+        merging.accept("a", "1", Ok("merged a".into()));
+        assert!(matches!(merging.result, Some(None)));
+        merging.accept("b", "2", Ok("merged b".into()));
+        assert!(matches!(merging.result, Some(Some(Ok(ref said))) if said == "merged b"));
+    }
 
     #[test]
     fn a_late_diff_of_another_repo_is_dropped() {

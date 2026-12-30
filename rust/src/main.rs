@@ -12,6 +12,7 @@ mod data;
 mod doctor;
 mod eye;
 mod fellowship;
+mod figcraft;
 mod font;
 mod herdr;
 mod install;
@@ -30,6 +31,7 @@ mod status;
 mod tasks;
 mod time;
 mod ui;
+mod width;
 mod wiki;
 mod wizard;
 mod work;
@@ -64,6 +66,7 @@ fn main() {
         }
         Some(job @ ("gandalf" | "review" | "daily" | "eye")) => {
             let Some(note) = args.next().map(std::path::PathBuf::from) else { std::process::exit(2) };
+            notes::hold(&note, std::time::Duration::from_secs(60));
             match job {
                 "gandalf" => notes::answer(&note),
                 "review" => work::review(&note),

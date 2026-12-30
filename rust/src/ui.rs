@@ -7,6 +7,7 @@ mod settings;
 
 use crate::herdr::{self, layout_of, list, text};
 use crate::text::{self, index};
+use crate::width::{cut as clip, wrap};
 use crate::{console, data, music, notes, proc};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -81,38 +82,6 @@ fn paint(style: &str, text: &str) -> String {
     format!("\x1b[{style}m{text}\x1b[0m")
 }
 
-fn clip(text: &str, width: usize) -> String {
-    let chars: Vec<char> = text.chars().map(|c| if c < ' ' || c == '\x7f' { ' ' } else { c }).collect();
-    if chars.len() <= width {
-        return chars.iter().collect();
-    }
-    chars[..width.saturating_sub(1)].iter().chain(std::iter::once(&'…')).collect()
-}
-
-/// Word wrap by code points.
-fn wrap(text: &str, width: usize) -> Vec<String> {
-    let width = width.max(1);
-    let mut out = Vec::new();
-    for raw in text.split('\n') {
-        let mut current: Vec<char> = Vec::new();
-        for word in raw.split(' ') {
-            let chars: Vec<char> = word.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-            if !current.is_empty() && current.len() + 1 + chars.len() > width {
-                out.push(current.drain(..).collect());
-            }
-            if !current.is_empty() {
-                current.push(' ');
-            }
-            current.extend(chars);
-            while current.len() > width {
-                out.push(current.drain(..width).collect());
-            }
-        }
-        out.push(current.into_iter().collect());
-    }
-    out
-}
-
 fn resize(pane: &str, open: bool) -> Result<(), String> {
     // One resize can move less than asked, so repeat until the width is there.
     for _ in 0..4 {
@@ -159,8 +128,14 @@ fn open_wiki(pane: &str, key: &str, rare: bool) -> Result<(), String> {
     herdr::run(&["tab", "rename", text(&opened["plugin_pane"]["pane"]["tab_id"]), title]).map(drop)
 }
 
-fn work(pane: String, jobs: Receiver<Job>) {
+fn work(pane: String, jobs: Receiver<Job>, events: Sender<Event>) {
     for job in jobs {
+        // These two fold the rail first, so a failure has to open it again to be read.
+        let view = match job {
+            Job::FocusAgent(_) => Some("Worker"),
+            Job::OpenWiki(..) => Some("Wiki"),
+            _ => None,
+        };
         let done = match job {
             Job::Resize(open) => resize(&pane, open),
             Job::FocusBack => herdr::run(&["pane", "focus", "--pane", &pane, "--direction", "left"]).map(drop),
@@ -174,8 +149,15 @@ fn work(pane: String, jobs: Receiver<Job>) {
                 }
             }),
         };
-        if let Err(error) = done {
-            eprintln!("{error}");
+        match (done, view) {
+            (Err(error), Some(view)) => {
+                let _ = events.send(Event::Apply(Box::new(move |ui| ui.failed_away(view, error))));
+            }
+            // Written to the console it would scroll the menu away.
+            (Err(error), None) => {
+                let _ = events.send(Event::Apply(Box::new(move |ui| ui.say(error, BAD))));
+            }
+            (Ok(()), _) => {}
         }
     }
 }
@@ -184,12 +166,16 @@ struct Input {
     label: String,
     text: String,
     submit: Rc<dyn Fn(&mut Ui, &str)>,
+    /// Where the panel was scrolled to before the box took it to the bottom.
+    back: usize,
 }
 
 struct Ui {
     active: Option<usize>,
     scroll: usize,
     step: usize,
+    /// The first menu item shown, for a pane too short for all of them.
+    menu_top: usize,
     rows: HashMap<usize, Act>,
     size: (usize, usize),
     input: Option<Input>,
@@ -201,8 +187,8 @@ struct Ui {
     open_note: Option<PathBuf>,
     /// The open note awaits delete confirmation.
     deleting: bool,
-    file_error: Option<String>,
-    music_error: Option<String>,
+    /// What the last click did, or why it failed: (text, style), shown above the panel's title.
+    notice: Option<(String, &'static str)>,
     vpn: Option<inbox::Vpn>,
     page: Option<(&'static str, bool)>,
     /// Pane of the worker whose report is being read.
@@ -216,6 +202,32 @@ struct Ui {
 }
 
 impl Ui {
+    fn new(jobs: Sender<Job>, events: Sender<Event>) -> Ui {
+        Ui {
+            active: None,
+            scroll: 0,
+            step: 2,
+            menu_top: 0,
+            rows: HashMap::new(),
+            size: (FOLDED, 24),
+            input: None,
+            paste: None,
+            moved: false,
+            inbox: notes::list(),
+            open_note: None,
+            deleting: false,
+            notice: None,
+            vpn: None,
+            page: None,
+            report: None,
+            resuming: None,
+            data: panels::Data::default(),
+            setting: settings::State::default(),
+            jobs,
+            events,
+        }
+    }
+
     fn view(&self) -> &'static str {
         self.active.map_or("", |i| ITEMS[i].1)
     }
@@ -230,16 +242,44 @@ impl Ui {
     }
 
     fn start_input(&mut self, label: &str, text: &str, submit: impl Fn(&mut Ui, &str) + 'static) {
-        self.input = Some(Input { label: label.into(), text: text.into(), submit: Rc::new(submit) });
+        self.input = Some(Input { label: label.into(), text: text.into(), submit: Rc::new(submit), back: self.scroll });
         self.scroll = usize::MAX;
+    }
+
+    fn say(&mut self, text: impl Into<String>, style: &'static str) {
+        self.notice = Some((text.into(), style));
+    }
+
+    /// For clicks whose effect is outside the menu, or nowhere to be seen.
+    fn report(&mut self, result: Result<(), String>, done: &str) {
+        match result {
+            Ok(()) => self.say(done, GOOD),
+            Err(error) => self.say(error, BAD),
+        }
+    }
+
+    fn failed_away(&mut self, view: &str, error: String) {
+        if self.active.is_none() {
+            self.open(ITEMS.iter().position(|(_, name, _)| *name == view));
+        }
+        self.say(error, BAD);
     }
 
     fn refresh_inbox(&mut self) {
         self.inbox = notes::list();
     }
 
+    /// Menu items that fit, one every `step` rows below the first.
+    fn menu_shown(&self) -> usize {
+        (self.size.1.saturating_sub(1) / self.step).min(ITEMS.len())
+    }
+
     /// Forgets everything the previous view held.
     fn reset_view(&mut self) {
+        // The item being opened stays in sight.
+        if let Some(item) = self.active {
+            self.menu_top = self.menu_top.clamp((item + 1).saturating_sub(self.menu_shown()), item);
+        }
         self.scroll = 0;
         self.input = None;
         self.paste = None;
@@ -249,6 +289,7 @@ impl Ui {
         self.resuming = None;
         self.vpn = None;
         self.deleting = false;
+        self.notice = None;
         self.data = panels::Data::default();
         self.setting = settings::State::default();
     }
@@ -263,7 +304,6 @@ impl Ui {
     fn open(&mut self, item: Option<usize>) {
         self.active = item;
         self.reset_view();
-        (self.file_error, self.music_error) = (None, None);
         self.refresh_inbox();
         self.draw();
         self.load();
@@ -285,10 +325,15 @@ impl Ui {
         };
         if let Some(input) = &self.input {
             body.push(gap());
-            body.push(line(format!("{}  {}", input.label, t!("input.hint")), WARN));
+            body.extend(wrapped(&format!("{}  {}", input.label, t!("input.hint")), width, WARN));
             body.extend(wrapped(&format!("{}▌", input.text), width, "0"));
         }
-        let mut out = vec![gap(), line(self.active.map_or("", |i| text::at(ITEMS[i].2)), ACCENT), gap()];
+        // Outside the scrolled body, so it is seen wherever the clicked button was.
+        let mut out = match &self.notice {
+            Some((text, style)) => wrapped(text, width, style).collect(),
+            None => vec![gap()],
+        };
+        out.extend([line(self.active.map_or("", |i| text::at(ITEMS[i].2)), ACCENT), gap()]);
         let visible = height.saturating_sub(out.len());
         self.scroll = self.scroll.min(body.len().saturating_sub(visible));
         out.extend(body.into_iter().skip(self.scroll).take(visible));
@@ -299,7 +344,7 @@ impl Ui {
         // Another language was picked, here or in another menu: fetch and word everything afresh.
         if text::reload() {
             self.data.forget();
-            (self.vpn, self.file_error, self.music_error) = (None, None, None);
+            (self.vpn, self.notice) = (None, None);
             self.load();
         }
         let (width, height) = self.size;
@@ -308,7 +353,9 @@ impl Ui {
         let unread = |files: bool| self.inbox.iter().filter(|n| n.unread && n.attachments.is_empty() != files).count();
         let mut menu = vec![String::new()];
         self.step = if height > ITEMS.len() * 2 { 2 } else { 1 };
-        for (i, (icon, name, label)) in ITEMS.iter().enumerate() {
+        let shown = self.menu_shown();
+        self.menu_top = self.menu_top.min(ITEMS.len() - shown);
+        for (i, (icon, name, label)) in ITEMS.iter().enumerate().skip(self.menu_top).take(shown) {
             let count = match *name {
                 "Inbox" => unread(false),
                 "Files" => unread(true),
@@ -328,13 +375,17 @@ impl Ui {
         self.rows.clear();
         let mut out = String::new();
         for y in 0..height {
-            out += &format!("\x1b[{};1H{}\x1b[K", y + 1, menu.get(y).map_or("", String::as_str));
+            // Nothing is written past the pane's edge: a long last line would scroll the screen and
+            // every click would land one row off.
+            out += &format!("\x1b[{};1H{}\x1b[K", y + 1, menu.get(y).map_or_else(String::new, |item| clip(item, width)));
             let Some(side) = &side else { continue };
             let entry = side.get(y);
             if let Some(act) = entry.and_then(|e| e.act.clone()) {
                 self.rows.insert(y + 1, act);
             }
-            let body = entry.filter(|e| !e.text.is_empty()).map_or(String::new(), |e| paint(if e.style.is_empty() { "0" } else { e.style }, &e.text));
+            let body = entry
+                .filter(|e| !e.text.is_empty())
+                .map_or(String::new(), |e| paint(if e.style.is_empty() { "0" } else { e.style }, &clip(&e.text, width - FOLDED - 2)));
             out += &format!("\x1b[{};{FOLDED}H{} {body}", y + 1, paint(DIM, "│"));
         }
         console::write(&out);
@@ -348,6 +399,8 @@ impl Ui {
     }
 
     fn click(&mut self, x: usize, y: usize) {
+        // The next click ends the last one's notice.
+        let before = self.notice.take();
         if x > FOLDED {
             self.moved = false;
             if let Some(act) = self.rows.get(&y).cloned() {
@@ -359,9 +412,11 @@ impl Ui {
             }
             return;
         }
-        if x != FOLDED && y >= 2 && (y - 2) % self.step == 0 && (y - 2) / self.step < ITEMS.len() {
-            let item = (y - 2) / self.step;
+        if x != FOLDED && y >= 2 && (y - 2) % self.step == 0 && (y - 2) / self.step < self.menu_shown() {
+            let item = (y - 2) / self.step + self.menu_top;
             self.open((self.active != Some(item)).then_some(item));
+        } else {
+            self.notice = before;
         }
         self.release();
     }
@@ -379,6 +434,7 @@ impl Ui {
             input.text += &body.replace("\r\n", "\n").replace('\r', "\n");
             self.paste = None;
         } else if chunk == "\x1b" {
+            self.scroll = input.back;
             self.input = None;
         } else if chunk == "\r" {
             let value = input.text.trim().to_string();
@@ -386,7 +442,8 @@ impl Ui {
                 return;
             }
             let submit = input.submit.clone();
-            self.input = None;
+            self.scroll = input.back;
+            (self.input, self.notice) = (None, None);
             submit(self, &value);
             self.refresh_inbox();
         } else if !chunk.starts_with('\x1b') {
@@ -399,7 +456,10 @@ impl Ui {
                 }
             }
         }
-        self.scroll = usize::MAX;
+        // Only while a box is open is the panel held at the bottom.
+        if self.input.is_some() {
+            self.scroll = usize::MAX;
+        }
         self.draw();
         self.release();
     }
@@ -414,7 +474,12 @@ impl Ui {
             mouse = true;
             match button {
                 64 | 65 => {
-                    self.scroll = if button == 64 { self.scroll.saturating_sub(3) } else { self.scroll.saturating_add(3) };
+                    // Over a menu that does not fit, the wheel moves the menu.
+                    if x < FOLDED && self.menu_shown() < ITEMS.len() {
+                        self.menu_top = if button == 64 { self.menu_top.saturating_sub(1) } else { self.menu_top + 1 };
+                    } else {
+                        self.scroll = if button == 64 { self.scroll.saturating_sub(3) } else { self.scroll.saturating_add(3) };
+                    }
                     self.draw();
                 }
                 0 if report[end..].starts_with('M') => self.click(x, y),
@@ -429,11 +494,13 @@ impl Ui {
 
 pub fn run() {
     console::raw_mode();
-    console::write("\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h\x1b[?2004h");
+    // Autowrap off as well: should a terminal count a character wider than we do, it is clipped.
+    console::write("\x1b[?1049h\x1b[?7l\x1b[?25l\x1b[?1000h\x1b[?1006h\x1b[?2004h");
     let (events, incoming) = channel();
     let (jobs, queue) = channel();
     let pane = std::env::var("HERDR_PANE_ID").unwrap_or_default();
-    thread::spawn(move || work(pane, queue));
+    let failures = events.clone();
+    thread::spawn(move || work(pane, queue, failures));
     let reader = events.clone();
     thread::spawn(move || {
         while let Some(chunk) = console::read() {
@@ -444,32 +511,14 @@ pub fn run() {
         let _ = reader.send(Event::Closed);
     });
 
-    let mut ui = Ui {
-        active: None,
-        scroll: 0,
-        step: 2,
-        rows: HashMap::new(),
-        size: console::size().unwrap_or((FOLDED, 24)),
-        input: None,
-        paste: None,
-        moved: false,
-        inbox: notes::list(),
-        open_note: None,
-        deleting: false,
-        file_error: None,
-        music_error: None,
-        vpn: None,
-        page: None,
-        report: None,
-        resuming: None,
-        data: panels::Data::default(),
-        setting: settings::State::default(),
-        jobs,
-        events,
-    };
+    let mut ui = Ui::new(jobs, events);
+    ui.size = console::size().unwrap_or((FOLDED, 24));
     ui.draw();
     let _ = ui.jobs.send(Job::Resize(false));
-    music::start(); // resume after a reboot if it was left on
+    // Resume after a reboot if it was left on.
+    if let Err(error) = music::start() {
+        ui.say(error, BAD);
+    }
 
     let (mut refresh, mut alone) = (Instant::now(), Instant::now());
     let mut settle: Option<Instant> = None;
@@ -480,7 +529,7 @@ pub fn run() {
                 apply(&mut ui);
                 ui.draw();
             }
-            Ok(Event::Closed) => return,
+            Ok(Event::Closed) => return console::write("\x1b[?7h"),
             Err(_) => {}
         }
         if let Some(size) = console::size().filter(|s| *s != ui.size) {
@@ -510,13 +559,40 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{clip, wrap};
+    use super::{Ui, channel};
 
     #[test]
-    fn clips_and_wraps_by_code_point() {
-        assert_eq!(clip("Éowyn\tRohan", 20), "Éowyn Rohan");
-        assert_eq!(clip("abcdef", 4), "abc…");
-        assert_eq!(wrap("satu dua tiga", 8), ["satu dua", "tiga"]);
-        assert_eq!(wrap("abcdefghij", 4), ["abcd", "efgh", "ij"]);
+    fn a_click_result_is_seen_however_far_the_panel_is_scrolled() {
+        let mut ui = Ui::new(channel().0, channel().0);
+        for (result, said) in [(Ok(()), "done"), (Err("clip is gone".to_string()), "clip is gone")] {
+            ui.report(result, "done");
+            ui.scroll = usize::MAX;
+            assert_eq!(ui.panel(40, 5)[0].text, said);
+        }
+        ui.click(20, 9);
+        assert_eq!(ui.panel(40, 5)[0].text, "");
+    }
+
+    #[test]
+    fn a_short_pane_reaches_every_menu_item() {
+        let mut ui = Ui::new(channel().0, channel().0);
+        ui.size = (46, 9);
+        ui.step = 1;
+        assert_eq!(ui.menu_shown(), 8);
+        ui.input("\x1b[<65;3;3M\x1b[<65;3;3M\x1b[<65;3;3M");
+        assert_eq!(ui.menu_top, 3);
+        ui.input("\x1b[<64;3;3M");
+        assert_eq!(ui.menu_top, 2);
+    }
+
+    #[test]
+    fn leaving_an_input_box_goes_back_to_where_the_panel_was() {
+        let mut ui = Ui::new(channel().0, channel().0);
+        ui.scroll = 4;
+        ui.start_input("label", "", |_, _| {});
+        ui.input("x");
+        assert_eq!(ui.scroll, usize::MAX);
+        ui.input("\x1b");
+        assert_eq!(ui.scroll, 4);
     }
 }
