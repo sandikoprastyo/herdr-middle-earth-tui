@@ -230,6 +230,11 @@ impl Ui {
         out.push(button(if notify { t!("set.turnOff") } else { t!("set.turnOn") }, DIM, move |ui| ui.save_setting(json!({ "notify": !notify }))));
         out.push(gap());
 
+        let report = now.auto_report;
+        section(&mut out, t!("set.report"), if report { t!("set.reportOn") } else { t!("set.off") });
+        out.push(button(if report { t!("set.turnOff") } else { t!("set.turnOn") }, DIM, move |ui| ui.save_setting(json!({ "autoReport": !report }))));
+        out.push(gap());
+
         section(&mut out, t!("set.eye"), if eye { t!("set.eyeOn") } else { t!("set.off") });
         out.push(button(if eye { t!("set.turnOff") } else { t!("set.eyeTurnOn") }, DIM, move |ui| ui.save_setting(json!({ "secondEye": !eye }))));
         out.push(gap());

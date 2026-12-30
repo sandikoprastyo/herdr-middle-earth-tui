@@ -2,6 +2,7 @@
 //! `menu status` is Herdr's status line; `menu wiki <key>` is a page in its own tab;
 //! `menu gandalf|review|daily|eye <note>` are the background jobs that answer a note;
 //! `menu tasks` lists the open tracker tasks and `menu claude-status` is Claude Code's status line;
+//! `menu report <json>` writes the note about a finished turn;
 //! `menu install` and `menu uninstall` set it all up or take it away.
 #[macro_use]
 mod text;
@@ -16,6 +17,7 @@ mod install;
 mod music;
 mod notes;
 mod proc;
+mod report;
 mod secrets;
 mod sessions;
 mod songs;
@@ -45,6 +47,7 @@ fn main() {
             Ok(())
         }
         Some("claude-status") => status::claude_line(),
+        Some("report") => report::run(&args.next().unwrap_or_default()),
         Some("wiki") => {
             wiki::run(args.next(), args.next().as_deref() == Some("rare"));
             Ok(())

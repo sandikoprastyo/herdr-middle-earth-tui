@@ -237,7 +237,8 @@ pub fn run() -> Result<(), String> {
     let mut members: Map<String, Value> = state["cast"].as_object().cloned().unwrap_or_default();
     let alive: HashSet<&str> = agents.iter().map(key_of).collect();
     let notify = data::read_json(&dir.join("config.json")).is_none_or(|c| c["notify"].as_bool().unwrap_or(true));
-    let second_eye = data::config().second_eye;
+    let config = data::config();
+    let (second_eye, auto_report) = (config.second_eye, config.auto_report);
     let mut toasts = Vec::new();
 
     for agent in agents {
@@ -251,6 +252,10 @@ pub fn run() -> Result<(), String> {
         }
         // Nothing is announced for an agent seen for the first time.
         let Some(before) = before else { continue };
+        // A turn runs from here until it finishes, questions along the way included.
+        if status == "working" && before != "working" && before != "blocked" {
+            member["began"] = json!(now());
+        }
         let blocked = status == "blocked" && before != "blocked";
         // "idle" after blocked means I answered it myself; "done" means it finished unseen.
         let finished = (before == "working" && (status == "done" || status == "idle")) || (before == "blocked" && status == "done");
@@ -263,6 +268,13 @@ pub fn run() -> Result<(), String> {
         }
         if second_eye && finished && let Some(turn) = eye::request(agent, who, member["reviewed"].as_u64()) {
             member["reviewed"] = json!(turn);
+        }
+        if auto_report && finished {
+            // Its own process: git may take longer than Herdr gives the status line.
+            let job = json!({ "agent": agent, "who": who, "began": member["began"] }).to_string();
+            if let Err(error) = crate::proc::detach_self(&["report", &job]) {
+                eprintln!("{error}");
+            }
         }
     }
 
