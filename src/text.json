@@ -88,6 +88,7 @@
   "daily.noteTitle": { "en": "Daily update {date}", "id": "Buat daily {date}" },
   "daily.me": { "en": "Me", "id": "Saya" },
 
+  "setting.brokenConfig": { "en": "{file} cannot be read as JSON, so nothing was saved. Fix or delete it first.", "id": "{file} tidak terbaca sebagai JSON, jadi tidak ada yang disimpan. Perbaiki atau hapus dulu." },
   "changes.back": { "en": "‹ All changes", "id": "‹ Semua perubahan" },
   "changes.loadingDiff": { "en": "Loading diff…", "id": "Memuat diff…" },
   "changes.loading": { "en": "Loading from git…", "id": "Memuat dari git…" },

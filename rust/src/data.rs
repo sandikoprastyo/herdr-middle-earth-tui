@@ -90,7 +90,19 @@ pub fn dir() -> PathBuf {
 }
 
 pub fn read_json(path: &std::path::Path) -> Option<Value> {
-    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+    // Notepad may start the file with a byte order mark.
+    serde_json::from_str(std::fs::read_to_string(path).ok()?.trim_start_matches('\u{feff}')).ok()
+}
+
+/// Writes beside the file and renames over it: a crash or a full disk leaves the old one.
+pub fn write_atomic(path: &std::path::Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_os_string();
+    tmp.push(format!(".{}.tmp", std::process::id()));
+    let done = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
 }
 
 /// Whether Setting has Indonesian chosen; English otherwise.
@@ -120,7 +132,7 @@ pub struct Config {
     pub second_eye: bool,
 }
 
-fn merged() -> Map<String, Value> {
+fn merged(file: &std::path::Path) -> Map<String, Value> {
     let mut all = Map::new();
     for key in ["forge", "gitlabHost", "kanban", "jiraUrl", "jiraEmail", "ticketPrefix", "notesDir", "vpnScript", "editor"] {
         all.insert(key.into(), json!(""));
@@ -130,14 +142,14 @@ fn merged() -> Map<String, Value> {
     all.insert("pixelIcons".into(), json!(false));
     all.insert("notify".into(), json!(true));
     all.insert("secondEye".into(), json!(false));
-    if let Some(Value::Object(saved)) = read_json(&dir().join("config.json")) {
+    if let Some(Value::Object(saved)) = read_json(file) {
         all.extend(saved);
     }
     all
 }
 
 pub fn config() -> Config {
-    let all = merged();
+    let all = merged(&dir().join("config.json"));
     let text = |key: &str| all.get(key).and_then(Value::as_str).unwrap_or("").to_string();
     let on = |key: &str| all.get(key).and_then(Value::as_bool).unwrap_or(false);
     Config {
@@ -158,16 +170,22 @@ pub fn config() -> Config {
     }
 }
 
-pub fn save(patch: Value) {
-    let mut all = merged();
+pub fn save(patch: Value) -> Result<(), String> {
+    let _ = std::fs::create_dir_all(dir());
+    save_to(&dir().join("config.json"), patch)
+}
+
+fn save_to(file: &std::path::Path, patch: Value) -> Result<(), String> {
+    // Saving over a file that does not parse would replace every setting with a default.
+    if file.exists() && !read_json(file).is_some_and(|v| v.is_object()) {
+        return Err(t!("setting.brokenConfig", file = file.display()));
+    }
+    let mut all = merged(file);
     if let Value::Object(patch) = patch {
         all.extend(patch);
     }
-    let _ = std::fs::create_dir_all(dir());
     let text = serde_json::to_string_pretty(&all).unwrap_or_default();
-    if let Err(error) = std::fs::write(dir().join("config.json"), format!("{text}\n")) {
-        eprintln!("config.json: {error}");
-    }
+    write_atomic(file, format!("{text}\n")).map_err(|error| format!("config.json: {error}"))
 }
 
 pub fn pixel_icons() -> bool {
@@ -213,6 +231,19 @@ mod tests {
         assert_eq!(env_value("QUOTED", text).as_deref(), Some("abc"));
         assert_eq!(env_value("A", "\u{feff}A=1").as_deref(), Some("1"));
         assert_eq!(env_value("A", "A=\r\nB=2"), None);
+    }
+
+    #[test]
+    fn a_broken_config_is_left_alone() {
+        let file = std::env::temp_dir().join(format!("hme-config-{}.json", std::process::id()));
+        std::fs::write(&file, "{ \"forge\": \"gh\", }").unwrap();
+        assert!(save_to(&file, json!({ "kanban": "none" })).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ \"forge\": \"gh\", }");
+        std::fs::write(&file, "\u{feff}{ \"forge\": \"gh\" }").unwrap();
+        save_to(&file, json!({ "kanban": "none" })).unwrap();
+        let saved = read_json(&file).unwrap();
+        assert_eq!((saved["forge"].as_str(), saved["kanban"].as_str()), (Some("gh"), Some("none")));
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]

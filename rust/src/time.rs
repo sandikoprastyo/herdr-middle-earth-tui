@@ -96,7 +96,7 @@ pub fn parse_ms(text: &str) -> Option<i64> {
     let mut ms = days_from_civil(number(0, 4)?, number(5, 7)?, number(8, 10)?) * DAY_MS;
     if text.len() > 10 {
         ms += number(11, 13)? * 3_600_000 + number(14, 16)? * 60_000 + number(17, 19).unwrap_or(0) * 1000;
-        let zone = &text[19.min(text.len())..];
+        let zone = text.get(19..).unwrap_or("");
         if let Some(at) = zone.find(['+', '-']) {
             let digits: String = zone[at + 1..].chars().filter(char::is_ascii_digit).collect();
             let hours: i64 = digits.get(..2)?.parse().ok()?;
@@ -115,6 +115,8 @@ mod tests {
     #[test]
     fn reads_and_writes_dates() {
         assert_eq!(parse_ms("2026-12-31"), Some(1_798_675_200_000));
+        // Byte 19 falls inside the accented letter.
+        assert!(parse_ms("2026-12-31T00:00:0\u{e9}+0700").is_some());
         assert_eq!(parse_ms("2026-12-31T07:00:00.000+0700"), parse_ms("2026-12-31"));
         assert_eq!(file_stamp(1_798_675_200_123), "2026-12-31T00-00-00-123Z");
         assert_eq!(iso(1_798_675_200_123), "2026-12-31T00:00:00.123Z");

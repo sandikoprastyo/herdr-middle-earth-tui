@@ -111,7 +111,7 @@ pub fn list() -> Vec<Note> {
 pub fn mark_read(note: &Note) {
     let mut read = read_marks();
     read[base(&note.file)] = json!(note.answers);
-    let _ = std::fs::write(dir().join(".read.json"), read.to_string());
+    let _ = data::write_atomic(&dir().join(".read.json"), read.to_string());
 }
 
 pub fn append(file: &Path, who: &str, text: &str) -> Result<(), String> {
@@ -186,7 +186,7 @@ pub fn rewrite(file: &Path, text: &str) -> Result<(), String> {
     if !kept.is_empty() {
         kept.push('\n');
     }
-    std::fs::write(file, kept).map_err(|e| e.to_string())?;
+    data::write_atomic(file, kept).map_err(|e| e.to_string())?;
     append(file, "Lu", text)
 }
 

@@ -1,5 +1,6 @@
 //! PR, Issue, Kanban, Ringkasan and Changes.
 use super::*;
+use std::sync::atomic::{AtomicU64, Ordering};
 use crate::data::{self, config};
 use crate::herdr::text;
 use crate::sources::{self, Fail};
@@ -26,10 +27,27 @@ pub struct Summary {
 
 pub type Changes = Vec<Repo>;
 
+static DIFFS: AtomicU64 = AtomicU64::new(0);
+
 pub struct OpenDiff {
+    /// Which request its lines answer: two repos can hold the same file name.
+    id: u64,
     name: String,
     file: String,
     lines: Option<Vec<String>>,
+}
+
+impl OpenDiff {
+    fn new(name: String, file: String) -> Self {
+        OpenDiff { id: DIFFS.fetch_add(1, Ordering::Relaxed), name, file, lines: None }
+    }
+
+    /// Takes the lines only when they answer this request.
+    fn accept(&mut self, id: u64, lines: Vec<String>) {
+        if self.id == id {
+            self.lines = Some(lines);
+        }
+    }
 }
 
 fn board(view: &str) -> Result<Board, Fail> {
@@ -222,14 +240,15 @@ impl Ui {
     }
 
     fn open_diff(&mut self, repo: String, name: String, file: ChangedFile) {
-        self.data.diff = Some(OpenDiff { name, file: file.file.clone(), lines: None });
+        let open = OpenDiff::new(name, file.file.clone());
+        let id = open.id;
+        self.data.diff = Some(open);
         self.scroll = 0;
-        let wanted = file.file.clone();
         self.background(
             move || work::diff(&repo, &file).unwrap_or_else(|error| vec![error]),
             move |ui, lines| {
-                if let Some(open) = ui.data.diff.as_mut().filter(|d| d.file == wanted) {
-                    open.lines = Some(lines);
+                if let Some(open) = ui.data.diff.as_mut() {
+                    open.accept(id, lines);
                 }
             },
         );
@@ -325,5 +344,20 @@ impl Ui {
         }
         out.push(button(t!("common.reload"), DIM, |ui| ui.load()));
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_late_diff_of_another_repo_is_dropped() {
+        let first = OpenDiff::new("a".into(), "package.json".into());
+        let mut second = OpenDiff::new("b".into(), "package.json".into());
+        second.accept(first.id, vec!["+from a".into()]);
+        assert!(second.lines.is_none());
+        second.accept(second.id, vec!["+from b".into()]);
+        assert_eq!(second.lines, Some(vec!["+from b".to_string()]));
     }
 }

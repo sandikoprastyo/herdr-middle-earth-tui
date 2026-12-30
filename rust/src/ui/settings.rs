@@ -28,8 +28,14 @@ fn forge_name(choice: &str) -> &'static str {
 }
 
 impl Ui {
+    /// Saves, or says on the panel why nothing was saved.
+    fn store(&mut self, patch: Value) -> bool {
+        self.setting.error = data::save(patch).err();
+        self.setting.error.is_none()
+    }
+
     fn save_setting(&mut self, patch: Value) {
-        data::save(patch);
+        self.store(patch);
         self.setting.pending = None;
     }
 
@@ -62,14 +68,19 @@ impl Ui {
     /// Jira needs an address first; only Cloud (atlassian.net) signs in with an email.
     fn ask_jira(&mut self) {
         self.start_input(t!("settings.jiraUrlLabel"), &config().jira_url, |ui, url| {
-            data::save(json!({ "jiraUrl": url }));
+            if !ui.store(json!({ "jiraUrl": url })) {
+                return;
+            }
             if !url.to_lowercase().contains(".atlassian.net") {
-                data::save(json!({ "jiraEmail": "" }));
-                return ui.test_tracker(Tracker::Jira, "jira");
+                if ui.store(json!({ "jiraEmail": "" })) {
+                    ui.test_tracker(Tracker::Jira, "jira");
+                }
+                return;
             }
             ui.start_input(t!("settings.jiraEmailLabel"), &config().jira_email, |ui, email| {
-                data::save(json!({ "jiraEmail": email }));
-                ui.test_tracker(Tracker::Jira, "jira");
+                if ui.store(json!({ "jiraEmail": email })) {
+                    ui.test_tracker(Tracker::Jira, "jira");
+                }
             });
         });
     }
@@ -135,8 +146,7 @@ impl Ui {
         // Named in both languages, so anyone can find it.
         out.push(line("LANGUAGE / BAHASA", ACCENT));
         options(&mut out, &[("en", "EN · English"), ("id", "ID · Bahasa Indonesia")], if text::language() == 1 { "id" } else { "en" }, |ui, value| {
-            ui.setting.error = None;
-            data::save(json!({ "language": value }));
+            ui.store(json!({ "language": value }));
         });
 
         let forges: [(&str, &str); 3] = [("gh", "GitHub (gh)"), ("glab", "GitLab (glab)"), ("none", t!("settings.none"))];

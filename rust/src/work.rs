@@ -358,6 +358,11 @@ fn session_titles() -> Vec<String> {
     titles
 }
 
+/// The key as a whole number: "SCRUM-1" is not found in "SCRUM-12".
+fn mentions(name: &str, key: &str) -> bool {
+    name.match_indices(key).any(|(at, _)| !name[at + key.len()..].starts_with(|c: char| c.is_ascii_digit()))
+}
+
 /// First lines of the vault notes named after the ticket keys, for real ticket titles.
 fn vault_notes(keys: &[String]) -> Vec<String> {
     let dir = data::config().notes_dir;
@@ -370,7 +375,7 @@ fn vault_notes(keys: &[String]) -> Vec<String> {
         .flat_map(|key| {
             files
                 .iter()
-                .filter(|f| f.strip_prefix(&dir).unwrap_or(f).to_string_lossy().to_uppercase().contains(key))
+                .filter(|f| mentions(&f.strip_prefix(&dir).unwrap_or(f).to_string_lossy().to_uppercase(), key))
                 .take(2)
                 .filter_map(|f| {
                     let body = String::from_utf8_lossy(&std::fs::read(f).ok()?).into_owned();
@@ -453,6 +458,12 @@ mod tests {
 
     fn setup(repo: &str, args: &[&str]) {
         assert!(Command::new("git").args(["-C", repo]).args(args).output().unwrap().status.success(), "git {args:?}");
+    }
+
+    #[test]
+    fn a_ticket_key_matches_whole_numbers() {
+        assert!(mentions("SCRUM-1 LOGIN.MD", "SCRUM-1") && mentions("SCRUM-12/SCRUM-1.MD", "SCRUM-1"));
+        assert!(!mentions("SCRUM-12.MD", "SCRUM-1"));
     }
 
     #[test]
