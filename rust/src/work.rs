@@ -14,10 +14,23 @@ const MAX_DIFF_CHARS: usize = 120_000;
 const MAX_NEW_FILE_BYTES: u64 = 200_000;
 const WEEK_MS: i64 = 7 * 86_400_000;
 
-pub fn git(repo: &str, args: &[&str]) -> Result<String, String> {
+/// git on a repo nobody vetted: its settings and hooks must not start programs, and a file name
+/// is a name, never a pattern.
+pub fn git_command(repo: &str, args: &[&str]) -> Command {
     let mut command = Command::new("git");
-    command.args(["-C", repo]).args(args);
-    let out = proc::output(&mut command, b"", Duration::from_secs(120)).map_err(|e| format!("git: {e}"))?;
+    command.args(["--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", repo]);
+    if let Some((verb, rest)) = args.split_first() {
+        command.arg(verb);
+        if matches!(*verb, "diff" | "log") {
+            command.args(["--no-ext-diff", "--no-textconv"]);
+        }
+        command.args(rest);
+    }
+    command
+}
+
+pub fn git(repo: &str, args: &[&str]) -> Result<String, String> {
+    let out = proc::output(&mut git_command(repo, args), b"", Duration::from_secs(120)).map_err(|e| format!("git: {e}"))?;
     if !out.ok {
         return Err(format!("Command failed: git -C {repo} {}\n{}", args.join(" "), out.stderr.trim()));
     }
@@ -91,8 +104,9 @@ pub struct Repo {
 /// New files have no diff yet; their content is the change.
 fn new_file(repo: &str, file: &str) -> Result<Option<Vec<String>>, String> {
     let full = Path::new(repo).join(file);
-    let info = std::fs::metadata(&full).map_err(|e| e.to_string())?;
-    if info.len() > MAX_NEW_FILE_BYTES {
+    // A nested repo is listed as a folder and a link may point anywhere: neither is read.
+    let info = std::fs::symlink_metadata(&full).map_err(|e| e.to_string())?;
+    if !info.is_file() || info.len() > MAX_NEW_FILE_BYTES {
         return Ok(None);
     }
     let text = String::from_utf8_lossy(&std::fs::read(&full).map_err(|e| e.to_string())?).into_owned();
@@ -188,7 +202,8 @@ fn write_review(note: &Path) -> Result<(), String> {
             skipped.push(&f.file);
             continue;
         }
-        let change = diff(repo, f)?.join("\n");
+        // One unreadable file must not cost the whole review.
+        let change = diff(repo, f).map_or_else(|_| t!("changes.binary").into(), |lines| lines.join("\n"));
         if secrets::content(&change) {
             skipped.push(&f.file);
         } else {
@@ -412,4 +427,70 @@ pub fn daily(note: &Path) {
     // The rules come last, so the chosen language holds whatever the skill is written in.
     let system = format!("{format}\n\n{}", t!("prompt.dailyRules"));
     notes::omp(note, &system, &t!("prompt.dailyData", facts = facts()), &[]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A committed repo in a fresh temp folder.
+    fn repo(tag: &str, files: &[(&str, &str)]) -> (PathBuf, String) {
+        let dir = std::env::temp_dir().join(format!("hme-git-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.to_string_lossy().into_owned();
+        setup(&path, &["init", "-q"]);
+        setup(&path, &["config", "user.name", "Test"]);
+        setup(&path, &["config", "user.email", "test@example.invalid"]);
+        setup(&path, &["config", "core.autocrlf", "false"]);
+        for (name, body) in files {
+            std::fs::write(dir.join(name), body).unwrap();
+        }
+        setup(&path, &["add", "-A"]);
+        setup(&path, &["commit", "-qm", "first", "--allow-empty"]);
+        (dir, path)
+    }
+
+    fn setup(repo: &str, args: &[&str]) {
+        assert!(Command::new("git").args(["-C", repo]).args(args).output().unwrap().status.success(), "git {args:?}");
+    }
+
+    #[test]
+    fn a_nested_repo_does_not_break_the_diffs() {
+        let (dir, path) = repo("nested", &[]);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let sub = dir.join("sub").to_string_lossy().into_owned();
+        setup(&sub, &["init", "-q"]);
+        setup(&sub, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "s", "--allow-empty"]);
+        let files = changed_files(&path).unwrap();
+        assert_eq!(files.iter().map(|f| f.file.as_str()).collect::<Vec<_>>(), ["sub/"]);
+        assert!(diff(&path, &files[0]).is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_repo_cannot_start_programs() {
+        let (dir, path) = repo("config", &[("a.txt", "one\n")]);
+        let marker = dir.join("ran.txt").to_string_lossy().replace('\\', "/");
+        setup(&path, &["config", "core.fsmonitor", &format!("echo x >> '{marker}'")]);
+        setup(&path, &["config", "diff.external", &format!("echo x >> '{marker}'; true")]);
+        std::fs::create_dir_all(dir.join(".git/hooks")).unwrap();
+        std::fs::write(dir.join(".git/hooks/post-index-change"), format!("#!/bin/sh\necho x >> '{marker}'\n")).unwrap();
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        changed_files(&path).unwrap();
+        assert!(git(&path, &["diff", "HEAD"]).unwrap().contains("+two"));
+        git(&path, &["log", "-p"]).unwrap();
+        assert!(!dir.join("ran.txt").exists(), "the repo's own settings ran a program");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_file_name_is_not_a_pattern() {
+        let (dir, path) = repo("pattern", &[("a[1].txt", "x\n"), ("a1.txt", "y\n")]);
+        std::fs::write(dir.join("a[1].txt"), "x2\n").unwrap();
+        std::fs::write(dir.join("a1.txt"), "other\n").unwrap();
+        let text = git(&path, &["diff", "HEAD", "--", "a[1].txt"]).unwrap();
+        assert!(text.contains("+x2") && !text.contains("+other"), "{text}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

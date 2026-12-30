@@ -8,7 +8,6 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const HOUR: u64 = 60 * 60_000;
@@ -100,10 +99,7 @@ pub fn root_of(dir: &Path) -> Option<&Path> {
 }
 
 fn dirty(root: &Path) -> bool {
-    Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["status", "--porcelain"])
+    crate::work::git_command(&root.to_string_lossy(), &["status", "--porcelain"])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .is_ok_and(|out| out.status.success() && !out.stdout.trim_ascii().is_empty())
