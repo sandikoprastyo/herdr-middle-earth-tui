@@ -12,6 +12,7 @@ import * as lore from "./lore.ts";
 import { icon } from "./icons.ts";
 import { t, type Key } from "./i18n.ts";
 import { castMember, type Member } from "./cast.ts";
+import * as eye from "./eye.ts";
 
 const STATE = path.join(DATA, "state.json");
 const USAGE = path.join(DATA, "usage.json");
@@ -105,7 +106,7 @@ async function main() {
   const [{ agents }, { workspaces }]: [{ agents: Agent[] }, { workspaces: Workspace[] }] = await Promise.all([api("agent", "list"), api("workspace", "list")]);
   const state = readJson<{ cast: Record<string, Member>; realms: Record<string, number> }>(STATE, { cast: {}, realms: {} });
 
-  const { notify } = load();
+  const { notify, secondEye } = load();
   const jobs: Promise<unknown>[] = [];
   for (const agent of agents) {
     const member = castMember(state.cast, agent, agents, Object.keys(HEROES));
@@ -124,6 +125,9 @@ async function main() {
     if (notify && (blocked || finished)) {
       const who = nameOf(member).replace(/^\S+ /, "");
       jobs.push(toast(`${who} ${blocked ? "butuh jawaban lu" : "selesai"}`, agent.terminal_title_stripped ?? agent.cwd ?? agent.agent));
+    }
+    if (secondEye && finished) {
+      try { member.reviewed = eye.request(agent, nameOf(member).replace(/^\S+ /, ""), member.reviewed); } catch (error) { console.error((error as Failure).message); }
     }
   }
   for (const ws of workspaces) {

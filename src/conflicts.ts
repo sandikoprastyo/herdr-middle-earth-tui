@@ -11,7 +11,7 @@ import path from "node:path";
 const run = promisify(execFile);
 const RECENT_MS = 12 * 60 * 60_000;
 
-function rootOf(dir: string): string {
+export function rootOf(dir: string): string {
   // A worktree has a .git file, a clone a .git folder.
   if (fs.existsSync(path.join(dir, ".git"))) return dir;
   const parent = path.dirname(dir);

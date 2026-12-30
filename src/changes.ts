@@ -105,5 +105,5 @@ async function review(noteFile: string) {
   }
 }
 
-export { list, diff };
+export { list, diff, changedFiles, SECRET };
 if (process.argv[1] === import.meta.filename) review(process.argv[2]);

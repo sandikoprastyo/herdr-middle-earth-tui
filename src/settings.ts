@@ -140,6 +140,9 @@ export default function settings(ui: Ui) {
       section("NOTIFIKASI WINDOWS", now.notify ? "Saat agent selesai atau butuh jawaban" : "Mati");
       out.push(button(now.notify ? "Matikan" : "Nyalakan", () => save({ notify: !now.notify }), DIM), gap);
 
+      section("SEPASANG MATA", now.secondEye ? "Hasil agent direview run lain, masuk ke Inbox. Boros kuota." : "Mati");
+      out.push(button(now.secondEye ? "Matikan" : "Nyalakan (boros kuota)", () => save({ secondEye: !now.secondEye }), DIM), gap);
+
       section("EDITOR", config.editor());
       out.push(button(t("settings.pickProgram"), () => choose("editor", { title: "Editor", filter: "Program|*.exe" }), DIM));
       return out;

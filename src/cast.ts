@@ -10,6 +10,7 @@ export interface Member {
   terminal?: string; // where it was last seen
   seen?: number;
   restored?: number; // when its session came back in another terminal
+  reviewed?: number; // the turn the second pair of eyes last looked at
 }
 
 // Sessions that are gone are remembered, newest first, so they keep their name when resumed.

@@ -26,6 +26,7 @@ const DEFAULTS = {
   editor: "", // empty = Zed when installed, else Notepad
   pixelIcons: false, // the installer turns this on once the icon font is in place
   notify: true, // Windows notification when an agent finishes or needs an answer
+  secondEye: false, // another run reviews what an agent changed; spends model quota
 };
 
 const readJson = <T = any>(file: string, fallback: T): T => {
