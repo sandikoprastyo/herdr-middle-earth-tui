@@ -74,7 +74,7 @@ const nameOf = (member: Member) => {
   return `${icon(hero, rare)} ${rare ? hero.rare : member.hero}`;
 };
 
-async function updateAgent(agent: Agent, member: Member, since: number) {
+async function updateAgent(agent: Agent, member: Member, since: number, place: string) {
   const name = nameOf(member);
   const minutes = (Date.now() - since) / 60_000;
   const status = t(agent.agent_status === "working"
@@ -83,7 +83,7 @@ async function updateAgent(agent: Agent, member: Member, since: number) {
   const { model, ctx } = parseScreen(await herdr("pane", "read", agent.pane_id, "--source", "visible"));
 
   // The program running the hero: omp, claude, codex, ...
-  const want: Record<string, string> = { status, app: agent.agent };
+  const want: Record<string, string> = { status, app: agent.agent, place };
   // Keep the last reading while the statusline is scrolled away or covered.
   if (model) want.model = model;
   if (ctx !== null) want.ctx = bar(ctx);
@@ -108,6 +108,9 @@ async function main() {
 
   const { notify, secondEye } = load();
   const jobs: Promise<unknown>[] = [];
+  const realmOf = (id: string) => REALMS[(state.realms[id] ??= Object.keys(state.realms).length % REALMS.length)];
+  // Spaces take their realms in listing order, before any agent asks for one.
+  for (const ws of workspaces) realmOf(ws.workspace_id);
   for (const agent of agents) {
     const member = castMember(state.cast, agent, agents, Object.keys(HEROES));
     const before = member.status;
@@ -115,7 +118,7 @@ async function main() {
       member.status = agent.agent_status;
       member.since = Date.now();
     }
-    jobs.push(updateAgent(agent, member, member.since!));
+    jobs.push(updateAgent(agent, member, member.since!, realmOf(agent.workspace_id)));
 
     // Nothing is announced for an agent seen for the first time.
     const blocked = agent.agent_status === "blocked" && before !== undefined && before !== "blocked";
@@ -131,8 +134,7 @@ async function main() {
     }
   }
   for (const ws of workspaces) {
-    state.realms[ws.workspace_id] ??= Object.keys(state.realms).length % REALMS.length;
-    const realm = REALMS[state.realms[ws.workspace_id]];
+    const realm = realmOf(ws.workspace_id);
     if (ws.tokens?.realm !== realm) {
       jobs.push(herdr("workspace", "report-metadata", ws.workspace_id, "--source", "middle-earth", "--token", `realm=${realm}`));
     }

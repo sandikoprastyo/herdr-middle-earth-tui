@@ -5,7 +5,7 @@ use crate::herdr::{self, list, text};
 use crate::text::{at, fill, index};
 use regex_lite::Regex;
 use serde_json::{Map, Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, Hasher};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
@@ -149,7 +149,7 @@ fn journey(minutes: f64) -> &'static str {
     }
 }
 
-fn update_agent(agent: &Value, member: &Value, pixels: bool) -> Result<(), String> {
+fn update_agent(agent: &Value, member: &Value, place: &str, pixels: bool) -> Result<(), String> {
     let hero_name = text(&member["hero"]);
     let Some(hero) = pool().into_iter().find(|h| h.name == hero_name) else { return Ok(()) };
     let rare = member["rare"].as_bool().unwrap_or(false) && hero.rare.is_some();
@@ -168,7 +168,7 @@ fn update_agent(agent: &Value, member: &Value, pixels: bool) -> Result<(), Strin
     let (model, ctx) = parse_screen(&herdr::screen(pane)?);
 
     // The program running the hero: omp, claude, codex, ...
-    let mut want = vec![("status", status.to_string()), ("app", kind.to_string())];
+    let mut want = vec![("status", status.to_string()), ("app", kind.to_string()), ("place", place.to_string())];
     // Keep the last reading while the statusline is scrolled away or covered.
     want.extend(model.map(|m| ("model", m)));
     want.extend(ctx.map(|c| ("ctx", bar(c))));
@@ -253,6 +253,8 @@ pub fn run() -> Result<(), String> {
 
     let mut realms: Map<String, Value> = state["realms"].as_object().cloned().unwrap_or_default();
     let mut realm_reports = Vec::new();
+    // The realm each space goes by, for its own row and for its agents' cards.
+    let mut places: HashMap<&str, String> = HashMap::new();
     for ws in workspaces {
         let id = text(&ws["workspace_id"]);
         let next = realms.len() % data::realms().len();
@@ -260,8 +262,9 @@ pub fn run() -> Result<(), String> {
         let Some(realm) = data::realms().get(index) else { continue };
         let label = format!("{} {}", data::icon(realm, false, pixels), realm.name);
         if ws["tokens"]["realm"].as_str() != Some(&label) {
-            realm_reports.push((id, label));
+            realm_reports.push((id, label.clone()));
         }
+        places.insert(id, label);
     }
 
     // A pane can close between the listing and the report; the rest must still go through.
@@ -272,7 +275,8 @@ pub fn run() -> Result<(), String> {
         }
         for agent in agents {
             let member = &members[key_of(agent)];
-            jobs.push(s.spawn(move || update_agent(agent, member, pixels)));
+            let place = places.get(text(&agent["workspace_id"])).map_or("", String::as_str);
+            jobs.push(s.spawn(move || update_agent(agent, member, place, pixels)));
         }
         for (id, label) in &realm_reports {
             jobs.push(s.spawn(move || {
