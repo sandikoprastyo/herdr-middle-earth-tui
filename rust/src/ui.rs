@@ -303,11 +303,11 @@ impl Ui {
         let button = |label: String, act, style| Line { text: format!("[ {label} ]"), style, act: Some(act) };
         if let Some(results) = &resuming.results {
             let mut out: Vec<Line> = results.iter().flat_map(|r| wrap(r, width).into_iter().map(|t| line(t, if r.starts_with('✓') { GOOD } else { WARN }))).collect();
-            out.extend([Line::default(), button("Tutup".into(), Act::Resume(false), DIM)]);
+            out.extend([Line::default(), button(t!("common.close").into(), Act::Resume(false), DIM)]);
             return out;
         }
-        let mut out = vec![line("LANJUTKAN SEMALAM", ACCENT)];
-        out.extend(wrap("Tiap yang dicentang disuruh meneruskan tugas terakhirnya. Klik untuk centang.", width).into_iter().map(|t| line(t, DIM)));
+        let mut out = vec![line(t!("resume.title"), ACCENT)];
+        out.extend(wrap(t!("resume.help"), width).into_iter().map(|t| line(t, DIM)));
         out.push(Line::default());
         let mut chosen = 0;
         for w in behind {
@@ -320,20 +320,20 @@ impl Ui {
             out.push(row(format!("{mark} {} · {}", w.name, w.program), style));
             out.push(row(format!("  {}", w.card.task), DIM));
             if !can {
-                out.push(row("  menunggu jawaban lu: klik, jawab sendiri".into(), BAD));
+                out.push(row(t!("resume.answer").into(), BAD));
             }
             out.push(Line::default());
         }
         if chosen > 0 {
-            out.push(button(format!("Ya, lanjutkan ({chosen})"), Act::GoOn, GOOD));
+            out.push(button(t!("resume.yes", count = chosen), Act::GoOn, GOOD));
         }
-        out.push(button("Batal".into(), Act::Resume(false), DIM));
+        out.push(button(t!("common.cancel").into(), Act::Resume(false), DIM));
         out
     }
 
     fn worker_lines(&self, width: usize) -> Vec<Line> {
         let board = match &self.board {
-            None => return vec![line("Memuat…", DIM)],
+            None => return vec![line(t!("common.loading"), DIM)],
             Some(Err(error)) => return wrap(error, width).into_iter().map(|t| line(t, BAD)).collect(),
             Some(Ok(board)) => board,
         };
@@ -343,23 +343,23 @@ impl Ui {
         }
         let button = |label: String, act, style| Line { text: format!("[ {label} ]"), style, act: Some(act) };
         if let Some(w) = self.report.as_ref().and_then(|pane| board.workers.iter().find(|w| &w.pane == pane)) {
-            let mut out = vec![button("‹ Semua".into(), Act::Report(None), DIM), Line::default(), line(clip(&w.name, width), ACCENT)];
+            let mut out = vec![button(t!("common.back").into(), Act::Report(None), DIM), Line::default(), line(clip(&w.name, width), ACCENT)];
             out.extend(wrap(&w.card.task, width).into_iter().map(|t| line(t, "1")));
             out.extend([line(clip(&w.card.time, width), DIM), Line::default()]);
-            let report = if w.card.report.is_empty() { "Belum ada laporan." } else { &w.card.report };
+            let report = if w.card.report.is_empty() { t!("result.none") } else { &w.card.report };
             out.extend(wrap(report, width).into_iter().map(|t| line(t, "0")));
-            out.extend([Line::default(), button("Buka pane".into(), Act::Jump(w.pane.clone()), ACCENT)]);
+            out.extend([Line::default(), button(t!("result.open").into(), Act::Jump(w.pane.clone()), ACCENT)]);
             return out;
         }
         if board.workers.is_empty() {
-            return vec![line("Belum ada worker.", DIM)];
+            return vec![line(t!("worker.none"), DIM)];
         }
         let mut out = Vec::new();
         if !behind.is_empty() {
-            out.extend([button(format!("⟲ Lanjutkan semalam ({})", behind.len()), Act::Resume(true), WARN), Line::default()]);
+            out.extend([button(t!("resume.button", count = behind.len()), Act::Resume(true), WARN), Line::default()]);
         }
         for clash in &board.clashes {
-            let warning = format!("⚠ Tabrakan di {}: {} sama-sama mengubah repo ini.", clash.repo, clash.names.join(" & "));
+            let warning = t!("clash", repo = clash.repo, names = clash.names.join(" & "));
             out.extend(wrap(&warning, width).into_iter().map(|t| line(t, BAD)));
             out.push(Line::default());
         }
@@ -380,7 +380,7 @@ impl Ui {
             }
             if let Some(said) = first_words(&w.card.report) {
                 out.push(jump(format!("  “{said}”"), DIM));
-                out.push(button("Lihat hasil".into(), Act::Report(Some(w.pane.clone())), ACCENT));
+                out.push(button(t!("result.see").into(), Act::Report(Some(w.pane.clone())), ACCENT));
             }
             if let Some(hero) = data::hero_named(&w.name) {
                 let rare = hero.rare.as_ref().is_some_and(|r| w.name.ends_with(r.as_str()));
@@ -409,7 +409,7 @@ impl Ui {
         // Another language was picked: fetch and word everything afresh.
         if text::reload() {
             self.music_error = None;
-            self.workers = None;
+            self.board = None;
             self.load();
         }
         let (width, height) = self.size;
@@ -467,16 +467,16 @@ impl Ui {
             .filter(|w| w.card.behind && ready(w) && !resuming.skip.contains(&w.pane))
             .map(|w| (w.pane.clone(), w.name.clone()))
             .collect();
-        resuming.results = Some(vec!["Mengirim…".into()]);
+        resuming.results = Some(vec![t!("resume.sending").into()]);
         let events = self.events.clone();
         // One at a time: each is checked right before its message goes in.
         thread::spawn(move || {
             let results = chosen
                 .into_iter()
                 .map(|(pane, name)| match fellowship::resume(&pane) {
-                    Ok(None) => format!("✓ {name}: disuruh lanjut"),
-                    Ok(Some(why)) => format!("– {name}: dilewati, {why}"),
-                    Err(error) => format!("– {name}: dilewati, {error}"),
+                    Ok(None) => format!("✓ {}", t!("resume.sent", name = name)),
+                    Ok(Some(why)) => format!("– {}", t!("resume.skipped", name = name, why = why)),
+                    Err(error) => format!("– {}", t!("resume.skipped", name = name, why = error)),
                 })
                 .collect();
             let _ = events.send(Event::Resumed(results));

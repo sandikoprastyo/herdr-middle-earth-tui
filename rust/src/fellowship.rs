@@ -18,7 +18,6 @@ const OVERNIGHT_MS: u64 = 6 * HOUR;
 const STALE_MS: u64 = 72 * HOUR;
 // A question on screen that only I may answer: folder trust, permission, yes or no.
 const ASKING: &str = r"(?i)trust (this|the|these)|trust the files|do you (trust|want to)|\(y/n\)|\[y/n\]|❯\s*1\.\s*yes|allow (once|always)|requires? (your )?(approval|permission)|press enter to (confirm|continue)";
-const GO_ON: &str = "Lanjutkan tugas terakhirmu yang belum selesai. Jangan ulangi yang sudah dikerjakan. Kalau sudah selesai semua, cukup laporkan hasilnya.";
 
 #[repr(C)]
 struct SystemTime {
@@ -49,8 +48,8 @@ fn span(ms: u64) -> String {
     let minutes = ms / 60_000;
     match minutes {
         0..60 => format!("{minutes}m"),
-        60..2880 => format!("{}j {}m", minutes / 60, minutes % 60),
-        _ => format!("{} hari", minutes / 1440),
+        60..2880 => t!("time.hours", h = minutes / 60, m = minutes % 60),
+        _ => t!("time.days", count = minutes / 1440),
     }
 }
 
@@ -78,9 +77,9 @@ pub fn card(agent: &Value, session: Option<&Session>, member: &Value, now: u64) 
     let asked = session.filter(|s| s.asked > 0);
     if let Some(s) = asked {
         time = if state == "working" || state == "blocked" {
-            format!("⏱ jalan {}", span(now.saturating_sub(s.asked)))
+            t!("time.running", time = span(now.saturating_sub(s.asked)))
         } else {
-            format!("⏱ {}, selesai {} lalu", span(s.last.saturating_sub(s.asked)), span(now.saturating_sub(s.last)))
+            t!("time.finished", time = span(s.last.saturating_sub(s.asked)), ago = span(now.saturating_sub(s.last)))
         };
     }
     let behind = asked.is_some_and(|s| {
@@ -146,17 +145,17 @@ fn asking(screen: &str) -> bool {
 /// Returns why it was left alone, or nothing when the message went in.
 pub fn resume(pane: &str) -> Result<Option<&'static str>, String> {
     let reply = herdr::agents()?;
-    let Some(agent) = list(&reply["agents"]).iter().find(|a| text(&a["pane_id"]) == pane) else { return Ok(Some("sudah tidak ada")) };
+    let Some(agent) = list(&reply["agents"]).iter().find(|a| text(&a["pane_id"]) == pane) else { return Ok(Some(t!("resume.gone"))) };
     match text(&agent["agent_status"]) {
         "idle" | "done" => {}
-        "working" => return Ok(Some("sudah jalan")),
-        _ => return Ok(Some("menunggu jawaban lu, jawab sendiri")),
+        "working" => return Ok(Some(t!("resume.running"))),
+        _ => return Ok(Some(t!("resume.waiting"))),
     }
     if asking(&herdr::screen(pane)?) {
-        return Ok(Some("layarnya sedang bertanya (trust/izin), jawab sendiri"));
+        return Ok(Some(t!("resume.asking")));
     }
     // Herdr refuses this too when it knows the agent is blocked.
-    herdr::report("agent.prompt", json!({ "target": pane, "text": GO_ON }), &["agent", "prompt", pane, GO_ON])?;
+    herdr::report("agent.prompt", json!({ "target": pane, "text": t!("prompt.goOn") }), &["agent", "prompt", pane, t!("prompt.goOn")])?;
     Ok(None)
 }
 
@@ -186,6 +185,6 @@ mod tests {
         assert!(!behind(&idle, json!({ "restored": now }), &old));
         let night = Session { asked: now - 30 * HOUR, last: now - 30 * HOUR, ..Default::default() };
         assert!(behind(&idle, Value::Null, &night));
-        assert_eq!(card(&idle, Some(&session), &Value::Null, now).time, "⏱ 1j 0m, selesai 1j 0m lalu");
+        assert_eq!(card(&idle, Some(&session), &Value::Null, now).time, "⏱ 1h 0m, finished 1h 0m ago");
     }
 }

@@ -127,7 +127,7 @@ async function main() {
       || (before === "blocked" && agent.agent_status === "done");
     if (notify && (blocked || finished)) {
       const who = nameOf(member).replace(/^\S+ /, "");
-      jobs.push(toast(`${who} ${blocked ? "butuh jawaban lu" : "selesai"}`, agent.terminal_title_stripped ?? agent.cwd ?? agent.agent));
+      jobs.push(toast(t(blocked ? "toast.blocked" : "toast.done", { who }), agent.terminal_title_stripped ?? agent.cwd ?? agent.agent));
     }
     if (secondEye && finished) {
       try { member.reviewed = eye.request(agent, nameOf(member).replace(/^\S+ /, ""), member.reviewed); } catch (error) { console.error((error as Failure).message); }

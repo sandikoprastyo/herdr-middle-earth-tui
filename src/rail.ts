@@ -487,12 +487,12 @@ function ui() {
 
   async function goOn(chosen: Worker[]) {
     const run = resuming!;
-    run.results = ["Mengirim…"];
+    run.results = [t("resume.sending")];
     const results: string[] = [];
     // One at a time: each is checked right before its message goes in.
     for (const w of chosen) {
       const why = await fellowship.resume(w.pane).catch((error: Failure) => error.message);
-      results.push(why ? `– ${w.name}: dilewati, ${why}` : `✓ ${w.name}: disuruh lanjut`);
+      results.push(why ? `– ${t("resume.skipped", { name: w.name, why })}` : `✓ ${t("resume.sent", { name: w.name })}`);
     }
     run.results = results;
     draw();
@@ -500,43 +500,43 @@ function ui() {
 
   function resumeLines(width: number, behind: Worker[]): Line[] {
     const { skip, results } = resuming!;
-    if (results) return [...results.flatMap((r) => wrap(r, width).map((t) => line(t, r.startsWith("✓") ? GOOD : WARN))), gap, button("Tutup", () => { resuming = null; }, DIM)];
+    if (results) return [...results.flatMap((r) => wrap(r, width).map((row) => line(row, r.startsWith("✓") ? GOOD : WARN))), gap, button(t("common.close"), () => { resuming = null; }, DIM)];
     const ready = behind.filter((w) => w.status === "idle" || w.status === "done");
     const chosen = ready.filter((w) => !skip.has(w.pane));
-    const out = [line("LANJUTKAN SEMALAM", ACCENT), ...wrap("Tiap yang dicentang disuruh meneruskan tugas terakhirnya. Klik untuk centang.", width).map((t) => line(t, DIM)), gap];
+    const out = [line(t("resume.title"), ACCENT), ...wrap(t("resume.help"), width).map((row) => line(row, DIM)), gap];
     for (const w of behind) {
       const picked = !skip.has(w.pane);
       const can = ready.includes(w);
       const act = can ? () => { if (picked) skip.add(w.pane); else skip.delete(w.pane); } : jumpTo(w.pane);
       out.push(line(clip(`${can ? (picked ? "●" : "○") : "!"} ${w.name} · ${w.program}`, width), can ? (picked ? GOOD : DIM) : BAD, act),
         line(clip(`  ${w.task}`, width), DIM, act));
-      if (!can) out.push(line(clip("  menunggu jawaban lu: klik, jawab sendiri", width), BAD, act));
+      if (!can) out.push(line(clip(t("resume.answer"), width), BAD, act));
       out.push(gap);
     }
-    if (chosen.length) out.push(button(`Ya, lanjutkan (${chosen.length})`, () => { goOn(chosen); }, GOOD));
-    return [...out, button("Batal", () => { resuming = null; }, DIM)];
+    if (chosen.length) out.push(button(t("resume.yes", { count: chosen.length }), () => { goOn(chosen); }, GOOD));
+    return [...out, button(t("common.cancel"), () => { resuming = null; }, DIM)];
   }
 
   function resultLines(width: number, w: Worker): Line[] {
-    return [button("‹ Semua", () => { openResult = null; scroll = 0; }, DIM), gap,
-      line(clip(w.name, width), ACCENT), ...wrap(w.task, width).map((t) => line(t, "1")), line(clip(w.time, width), DIM), gap,
-      ...wrap(w.report || "Belum ada laporan.", width).map((t) => line(t, "0")), gap,
-      button("Buka pane", jumpTo(w.pane))];
+    return [button(t("common.back"), () => { openResult = null; scroll = 0; }, DIM), gap,
+      line(clip(w.name, width), ACCENT), ...wrap(w.task, width).map((row) => line(row, "1")), line(clip(w.time, width), DIM), gap,
+      ...wrap(w.report || t("result.none"), width).map((row) => line(row, "0")), gap,
+      button(t("result.open"), jumpTo(w.pane))];
   }
 
   function workerLines(width: number): Line[] {
     const loaded: { error?: string; clashes: Conflict[]; workers: Worker[] } | undefined = data.Worker;
-    if (!loaded) return [line("Memuat…", DIM)];
-    if (loaded.error) return wrap(loaded.error, width).map((t) => line(t, BAD));
+    if (!loaded) return [line(t("common.loading"), DIM)];
+    if (loaded.error) return wrap(loaded.error, width).map((row) => line(row, BAD));
     const { workers, clashes } = loaded;
     const behind = workers.filter((w) => w.behind);
     if (resuming) return resumeLines(width, behind);
     const read = workers.find((w) => w.pane === openResult);
     if (read) return resultLines(width, read);
-    if (!workers.length) return [line("Belum ada worker.", DIM)];
-    const top = behind.length ? [button(`⟲ Lanjutkan semalam (${behind.length})`, () => { resuming = { skip: new Set() }; scroll = 0; }, WARN), gap] : [];
+    if (!workers.length) return [line(t("worker.none"), DIM)];
+    const top = behind.length ? [button(t("resume.button", { count: behind.length }), () => { resuming = { skip: new Set() }; scroll = 0; }, WARN), gap] : [];
     const warnings = clashes.flatMap((c) => [
-      ...wrap(`⚠ Tabrakan di ${c.repo}: ${c.names.join(" & ")} sama-sama mengubah repo ini.`, width).map((t) => line(t, BAD)), gap,
+      ...wrap(t("clash", { repo: c.repo, names: c.names.join(" & ") }), width).map((row) => line(row, BAD)), gap,
     ]);
     return [...top, ...warnings, ...workers.flatMap((w) => {
       const hero = lore.heroNamed(w.name);
@@ -550,7 +550,7 @@ function ui() {
         line(clip(`  ${w.info}`, width), DIM, jump),
         line(clip(`  ${w.task}`, width), "0", jump),
         ...(w.time ? [line(clip(`  ${w.time}`, width), DIM, jump)] : []),
-        ...(said ? [line(clip(`  “${said}”`, width), DIM, jump), button("Lihat hasil", () => { openResult = w.pane; scroll = 0; })] : []),
+        ...(said ? [line(clip(`  “${said}”`, width), DIM, jump), button(t("result.see"), () => { openResult = w.pane; scroll = 0; })] : []),
         ...(hero ? [wikiLink(hero, "  ❖ Siapa dia?", Boolean(hero.rare) && w.name.endsWith(hero.rare!), DIM)] : []),
         gap,
       ];

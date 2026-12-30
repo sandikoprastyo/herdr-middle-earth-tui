@@ -137,11 +137,11 @@ export default function settings(ui: Ui) {
       section(t("settings.icons"), now.pixelIcons ? t("settings.pixelIcons") : "Emoji");
       out.push(button(t(now.pixelIcons ? "settings.toEmoji" : "settings.toPixel"), () => save({ pixelIcons: !now.pixelIcons }), DIM), gap);
 
-      section("NOTIFIKASI WINDOWS", now.notify ? "Saat agent selesai atau butuh jawaban" : "Mati");
-      out.push(button(now.notify ? "Matikan" : "Nyalakan", () => save({ notify: !now.notify }), DIM), gap);
+      section(t("set.notify"), t(now.notify ? "set.notifyOn" : "set.off"));
+      out.push(button(t(now.notify ? "set.turnOff" : "set.turnOn"), () => save({ notify: !now.notify }), DIM), gap);
 
-      section("SEPASANG MATA", now.secondEye ? "Hasil agent direview run lain, masuk ke Inbox. Boros kuota." : "Mati");
-      out.push(button(now.secondEye ? "Matikan" : "Nyalakan (boros kuota)", () => save({ secondEye: !now.secondEye }), DIM), gap);
+      section(t("set.eye"), t(now.secondEye ? "set.eyeOn" : "set.off"));
+      out.push(button(t(now.secondEye ? "set.turnOff" : "set.eyeTurnOn"), () => save({ secondEye: !now.secondEye }), DIM), gap);
 
       section("EDITOR", config.editor());
       out.push(button(t("settings.pickProgram"), () => choose("editor", { title: "Editor", filter: "Program|*.exe" }), DIM));

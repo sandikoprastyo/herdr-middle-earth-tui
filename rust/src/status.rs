@@ -245,7 +245,7 @@ pub fn run() -> Result<(), String> {
             let rare = member["rare"].as_bool().unwrap_or(false);
             let hero = text(&member["hero"]);
             let who = pool().into_iter().find(|h| h.name == hero).and_then(|h| h.rare.as_deref().filter(|_| rare)).unwrap_or(hero);
-            let title = format!("{who} {}", if blocked { "butuh jawaban lu" } else { "selesai" });
+            let title = if blocked { t!("toast.blocked", who = who) } else { t!("toast.done", who = who) };
             let body = agent["terminal_title_stripped"].as_str().or(agent["cwd"].as_str()).unwrap_or_else(|| text(&agent["agent"]));
             toasts.push((title, body));
         }

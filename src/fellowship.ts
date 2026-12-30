@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import path from "node:path";
 import { DATA, readJson } from "./config.ts";
 import { keyOf } from "./cast.ts";
+import { t } from "./i18n.ts";
 
 const run = promisify(execFile);
 const HERDR = process.env.HERDR_BIN_PATH || "herdr";
@@ -19,12 +20,11 @@ const OVERNIGHT_MS = 6 * HOUR;
 const STALE_MS = 72 * HOUR;
 // A question on screen that only I may answer: folder trust, permission, yes or no.
 const ASKING = /trust (this|the|these)|trust the files|do you (trust|want to)|\(y\/n\)|\[y\/n\]|❯\s*1\.\s*yes|allow (once|always)|requires? (your )?(approval|permission)|press enter to (confirm|continue)/i;
-const GO_ON = "Lanjutkan tugas terakhirmu yang belum selesai. Jangan ulangi yang sudah dikerjakan. Kalau sudah selesai semua, cukup laporkan hasilnya.";
 
 const span = (ms: number) => {
   const minutes = Math.max(0, Math.floor(ms / 60_000));
   if (minutes < 60) return `${minutes}m`;
-  return minutes < 48 * 60 ? `${Math.floor(minutes / 60)}j ${minutes % 60}m` : `${Math.floor(minutes / 1440)} hari`;
+  return minutes < 48 * 60 ? t("time.hours", { h: Math.floor(minutes / 60), m: minutes % 60 }) : t("time.days", { count: Math.floor(minutes / 1440) });
 };
 
 export interface Card {
@@ -41,7 +41,7 @@ export function card(agent: Agent, session: Session | null, member: Member | und
   const running = agent.agent_status === "working" || agent.agent_status === "blocked";
   let time = member?.since ? `⏱ ${span(now - member.since)}` : "";
   if (session?.asked) {
-    time = running ? `⏱ jalan ${span(now - session.asked)}` : `⏱ ${span(session.last - session.asked)}, selesai ${span(now - session.last)} lalu`;
+    time = running ? t("time.running", { time: span(now - session.asked) }) : t("time.finished", { time: span(session.last - session.asked), ago: span(now - session.last) });
   }
   const age = now - (session?.last ?? 0);
   const restored = Boolean(member?.restored && session && session.last < member.restored);
@@ -61,12 +61,12 @@ export const memberOf = (cast: Record<string, Member>, agent: Agent) => cast[key
 export async function resume(pane: string) {
   const { agents }: { agents: Agent[] } = JSON.parse(await herdr("agent", "list")).result;
   const agent = agents.find((a) => a.pane_id === pane);
-  if (!agent) return "sudah tidak ada";
-  if (agent.agent_status === "working") return "sudah jalan";
-  if (agent.agent_status !== "idle" && agent.agent_status !== "done") return "menunggu jawaban lu, jawab sendiri";
+  if (!agent) return t("resume.gone");
+  if (agent.agent_status === "working") return t("resume.running");
+  if (agent.agent_status !== "idle" && agent.agent_status !== "done") return t("resume.waiting");
   const screen = (await herdr("pane", "read", pane, "--source", "visible")).split("\n").filter((l) => l.trim()).slice(-20).join("\n");
-  if (ASKING.test(screen)) return "layarnya sedang bertanya (trust/izin), jawab sendiri";
+  if (ASKING.test(screen)) return t("resume.asking");
   // Herdr refuses this too when it knows the agent is blocked.
-  await herdr("agent", "prompt", pane, GO_ON);
+  await herdr("agent", "prompt", pane, t("prompt.goOn"));
   return "";
 }
