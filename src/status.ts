@@ -10,6 +10,7 @@ import { DATA, readJson } from "./config.ts";
 import * as lore from "./lore.ts";
 import { icon } from "./icons.ts";
 import { t, type Key } from "./i18n.ts";
+import { castMember, type Member } from "./cast.ts";
 
 const STATE = path.join(DATA, "state.json");
 const USAGE = path.join(DATA, "usage.json");
@@ -22,13 +23,6 @@ const REALMS = lore.REALMS.map((r) => `${icon(r)} ${r.name}`);
 const JOURNEY: [number, Key][] = [[60, "status.mordor"], [30, "status.wild"], [10, "status.far"], [0, "status.road"]];
 const STATUS: Record<string, Key> = { idle: "status.idle", blocked: "status.blocked", done: "status.done", unknown: "status.unknown" };
 
-interface Member {
-  hero: string;
-  rare: boolean;
-  status?: string;
-  since?: number;
-}
-
 const writeJson = (file: string, data: unknown) => {
   fs.writeFileSync(`${file}.tmp`, JSON.stringify(data));
   fs.renameSync(`${file}.tmp`, file);
@@ -37,15 +31,6 @@ const writeJson = (file: string, data: unknown) => {
 const run = promisify(execFile);
 const herdr = async (...args: string[]) => (await run(HERDR, args, { windowsHide: true, encoding: "utf8" })).stdout;
 const api = async (...args: string[]) => JSON.parse(await herdr(...args)).result;
-
-function cast(used: string[]): Member {
-  const count = (name: string) => used.filter((u) => u === name).length;
-  const names = Object.keys(HEROES);
-  const fewest = Math.min(...names.map(count));
-  const free = names.filter((n) => count(n) === fewest);
-  const hero = free[Math.floor(Math.random() * free.length)];
-  return { hero, rare: Math.random() < 0.1 };
-}
 
 // Statuslines sit at the bottom, so only the last lines count, newest first.
 function parseScreen(text: string) {
@@ -81,10 +66,14 @@ const bar = (pct: number) => {
   return `${"━".repeat(full)}${"─".repeat(8 - full)} ${pct}%`;
 };
 
-async function updateAgent(agent: Agent, member: Member, since: number) {
+const nameOf = (member: Member) => {
   const hero = HEROES[member.hero];
   const rare = member.rare && Boolean(hero.rare);
-  const name = `${icon(hero, rare)} ${rare ? hero.rare : member.hero}`;
+  return `${icon(hero, rare)} ${rare ? hero.rare : member.hero}`;
+};
+
+async function updateAgent(agent: Agent, member: Member, since: number) {
+  const name = nameOf(member);
   const minutes = (Date.now() - since) / 60_000;
   const status = t(agent.agent_status === "working"
     ? JOURNEY.find(([from]) => minutes >= from)![1]
@@ -115,14 +104,11 @@ async function main() {
   const [{ agents }, { workspaces }]: [{ agents: Agent[] }, { workspaces: Workspace[] }] = await Promise.all([api("agent", "list"), api("workspace", "list")]);
   const state = readJson<{ cast: Record<string, Member>; realms: Record<string, number> }>(STATE, { cast: {}, realms: {} });
 
-  const alive = new Set(agents.map((a) => a.terminal_id));
-  for (const id of Object.keys(state.cast)) if (!alive.has(id)) delete state.cast[id];
-
   const jobs: Promise<unknown>[] = [];
   for (const agent of agents) {
-    if (!HEROES[state.cast[agent.terminal_id]?.hero]) state.cast[agent.terminal_id] = cast(Object.values(state.cast).map((c) => c.hero));
-    const member = state.cast[agent.terminal_id];
-    if (member.status !== agent.agent_status) {
+    const member = castMember(state.cast, agent, agents, Object.keys(HEROES));
+    const before = member.status;
+    if (before !== agent.agent_status) {
       member.status = agent.agent_status;
       member.since = Date.now();
     }

@@ -57,6 +57,8 @@ export interface Agent {
   tokens?: Record<string, string>;
   terminal_title_stripped?: string;
   cwd?: string;
+  // The agent program's own session: it survives a new terminal. Absent for some programs.
+  agent_session?: { agent: string; kind: string; value: string } | null;
 }
 
 export interface Workspace {
