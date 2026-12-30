@@ -25,6 +25,7 @@ const DEFAULTS = {
   vpnScript: "", // PowerShell script run as Administrator, on confirmation only
   editor: "", // empty = Zed when installed, else Notepad
   pixelIcons: false, // the installer turns this on once the icon font is in place
+  notify: true, // Windows notification when an agent finishes or needs an answer
 };
 
 const readJson = <T = any>(file: string, fallback: T): T => {

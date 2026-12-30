@@ -6,7 +6,8 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import fs from "node:fs";
 import path from "node:path";
-import { DATA, readJson } from "./config.ts";
+import { DATA, load, readJson } from "./config.ts";
+import { toast } from "./toast.ts";
 import * as lore from "./lore.ts";
 import { icon } from "./icons.ts";
 import { t, type Key } from "./i18n.ts";
@@ -104,6 +105,7 @@ async function main() {
   const [{ agents }, { workspaces }]: [{ agents: Agent[] }, { workspaces: Workspace[] }] = await Promise.all([api("agent", "list"), api("workspace", "list")]);
   const state = readJson<{ cast: Record<string, Member>; realms: Record<string, number> }>(STATE, { cast: {}, realms: {} });
 
+  const { notify } = load();
   const jobs: Promise<unknown>[] = [];
   for (const agent of agents) {
     const member = castMember(state.cast, agent, agents, Object.keys(HEROES));
@@ -113,6 +115,16 @@ async function main() {
       member.since = Date.now();
     }
     jobs.push(updateAgent(agent, member, member.since!));
+
+    // Nothing is announced for an agent seen for the first time.
+    const blocked = agent.agent_status === "blocked" && before !== undefined && before !== "blocked";
+    // "idle" after blocked means I answered it myself; "done" means it finished unseen.
+    const finished = (before === "working" && (agent.agent_status === "done" || agent.agent_status === "idle"))
+      || (before === "blocked" && agent.agent_status === "done");
+    if (notify && (blocked || finished)) {
+      const who = nameOf(member).replace(/^\S+ /, "");
+      jobs.push(toast(`${who} ${blocked ? "butuh jawaban lu" : "selesai"}`, agent.terminal_title_stripped ?? agent.cwd ?? agent.agent));
+    }
   }
   for (const ws of workspaces) {
     state.realms[ws.workspace_id] ??= Object.keys(state.realms).length % REALMS.length;

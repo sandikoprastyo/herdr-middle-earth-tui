@@ -137,6 +137,9 @@ export default function settings(ui: Ui) {
       section(t("settings.icons"), now.pixelIcons ? t("settings.pixelIcons") : "Emoji");
       out.push(button(t(now.pixelIcons ? "settings.toEmoji" : "settings.toPixel"), () => save({ pixelIcons: !now.pixelIcons }), DIM), gap);
 
+      section("NOTIFIKASI WINDOWS", now.notify ? "Saat agent selesai atau butuh jawaban" : "Mati");
+      out.push(button(now.notify ? "Matikan" : "Nyalakan", () => save({ notify: !now.notify }), DIM), gap);
+
       section("EDITOR", config.editor());
       out.push(button(t("settings.pickProgram"), () => choose("editor", { title: "Editor", filter: "Program|*.exe" }), DIM));
       return out;
