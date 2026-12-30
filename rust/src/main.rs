@@ -15,6 +15,7 @@ mod fellowship;
 mod font;
 mod herdr;
 mod install;
+mod merge;
 mod music;
 mod needs;
 mod notes;

@@ -4,6 +4,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::data::{self, config};
 use crate::herdr::text;
 use crate::sources::{self, Fail};
+use super::panels::Merging;
+use crate::merge;
 use crate::work::{self, ChangedFile, Collected, Repo};
 
 pub struct Entry {
@@ -237,6 +239,86 @@ impl Ui {
 
     pub(super) fn load_changes(&self) {
         self.background(work::changes, |ui, repos| ui.data.changes = Some(repos));
+        // Its own job: merge checks must not hold up the list of files.
+        self.background(|| merge::list(&work::repos()), |ui, merges| ui.data.merges = Some(merges));
+    }
+
+    fn run_merge(&mut self) {
+        // A second click on a slow merge starts nothing.
+        let Some(merging) = self.data.merging.as_mut().filter(|m| m.result.is_none()) else { return };
+        merging.result = Some(None);
+        let candidate = merging.candidate.clone();
+        self.background(
+            move || merge::run(&candidate),
+            |ui, result| {
+                if let Some(merging) = &mut ui.data.merging {
+                    merging.result = Some(Some(result));
+                }
+            },
+        );
+    }
+
+    fn merging_lines(&self, merging: &Merging, width: usize) -> Vec<Line> {
+        let c = &merging.candidate;
+        let mut out = vec![line(clip(&c.repo, width), ACCENT)];
+        out.extend(wrapped(&t!("merge.ask", branch = c.branch, base = c.base, commits = c.commits), width, "1"));
+        out.extend(wrapped(c.target.as_deref().unwrap_or_default(), width, DIM));
+        out.push(gap());
+        let close = |ui: &mut Ui| {
+            ui.data.merging = None;
+            ui.scroll = 0;
+            ui.load();
+        };
+        match &merging.result {
+            None => {
+                out.push(button(t!("merge.yes"), GOOD, Ui::run_merge));
+                out.push(button(t!("common.cancel"), DIM, close));
+            }
+            Some(None) => out.push(line(t!("merge.running"), WARN)),
+            Some(Some(result)) => {
+                let (said, style) = match result {
+                    Ok(said) => (said, GOOD),
+                    Err(error) => (error, BAD),
+                };
+                out.extend(wrapped(said, width, style));
+                out.push(gap());
+                out.push(button(t!("common.close"), DIM, close));
+            }
+        }
+        out
+    }
+
+    fn merge_lines(&self, width: usize) -> Vec<Line> {
+        let Some(candidates) = self.data.merges.as_ref().filter(|c| !c.is_empty()) else { return Vec::new() };
+        let mut out = vec![line(t!("merge.title", count = candidates.len()), ACCENT)];
+        for c in candidates {
+            out.extend(wrapped(&format!("{} · {} → {}", c.repo, c.branch, c.base), width, "1"));
+            if c.conflicts.is_empty() {
+                out.push(line(clip(&t!("merge.commits", commits = c.commits), width), DIM));
+            } else {
+                out.push(line(clip(&t!("merge.conflicts", commits = c.commits), width), BAD));
+                for file in &c.conflicts {
+                    out.push(line(clip(&format!("  {file}"), width), BAD));
+                }
+            }
+            if let Some(why) = &c.blocked {
+                out.extend(wrapped(why, width, WARN));
+            }
+            let note = format!("Review {} ({} → {})\nRepo: {}\nRange: {}...{}", c.repo, c.branch, c.base, c.path, c.base, c.tip);
+            out.push(button(t!("changes.askReview"), ACCENT, move |ui| {
+                ui.show("Inbox");
+                ui.start_note(&note, "review");
+            }));
+            if c.mergeable() {
+                let candidate = c.clone();
+                out.push(button(t!("merge.button", base = c.base), GOOD, move |ui| {
+                    ui.data.merging = Some(Merging { candidate: candidate.clone(), result: None });
+                    ui.scroll = 0;
+                }));
+            }
+            out.push(gap());
+        }
+        out
     }
 
     fn open_diff(&mut self, repo: String, name: String, file: ChangedFile) {
@@ -288,8 +370,11 @@ impl Ui {
         if let Some(open) = &self.data.diff {
             return self.diff_lines(open, width);
         }
+        if let Some(merging) = &self.data.merging {
+            return self.merging_lines(merging, width);
+        }
         let Some(repos) = &self.data.changes else { return vec![line(t!("changes.loading"), DIM)] };
-        let mut out = Vec::new();
+        let mut out = self.merge_lines(width);
         let mut clean = Vec::new();
         for repo in repos {
             if let Some(error) = &repo.error {

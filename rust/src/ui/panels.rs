@@ -3,7 +3,7 @@ use super::boards::{Board, Changes, OpenDiff, Summary};
 use super::*;
 use crate::needs::Need;
 use crate::sources::Fail;
-use crate::{data, fellowship, wiki, worker};
+use crate::{data, fellowship, merge, wiki, worker};
 use serde_json::json;
 use std::collections::HashSet;
 
@@ -17,13 +17,22 @@ pub struct Data {
     pub summary: Option<Summary>,
     pub changes: Option<Changes>,
     pub diff: Option<OpenDiff>,
+    pub merges: Option<Vec<merge::Candidate>>,
+    /// The merge awaiting a yes, and what came of it.
+    pub merging: Option<Merging>,
+}
+
+pub struct Merging {
+    pub candidate: merge::Candidate,
+    /// `None` until confirmed; then empty while git runs.
+    pub result: Option<Option<Result<String, String>>>,
 }
 
 impl Data {
     /// Drops what carries words, to be fetched again in another language.
     pub fn forget(&mut self) {
-        let diff = self.diff.take();
-        *self = Data { diff, ..Data::default() };
+        let (diff, merging) = (self.diff.take(), self.merging.take());
+        *self = Data { diff, merging, ..Data::default() };
     }
 }
 

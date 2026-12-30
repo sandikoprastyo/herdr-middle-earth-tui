@@ -55,12 +55,12 @@ fn scan(dir: &Path, depth: usize) -> Vec<PathBuf> {
         .collect()
 }
 
-fn repos() -> Vec<String> {
+pub fn repos() -> Vec<String> {
     scan(Path::new(&data::config().workspace), 2).iter().map(|p| p.to_string_lossy().into_owned()).collect()
 }
 
 /// Relative to the project folder; the folder itself may be the one repo.
-fn repo_name(repo: &str) -> String {
+pub fn repo_name(repo: &str) -> String {
     let workspace = data::config().workspace;
     let relative = Path::new(repo).strip_prefix(&workspace).ok().map(|p| p.to_string_lossy().replace('\\', "/"));
     relative
@@ -195,19 +195,32 @@ fn write_review(note: &Path) -> Result<(), String> {
     let first = parsed.turns.first().map_or("", |t| t.text.as_str());
     let repo = first.lines().find_map(|l| l.strip_prefix("Repo: ")).ok_or("Repo: ?")?.trim();
     let info = inspect(repo)?;
-    let mut skipped: Vec<&str> = Vec::new();
+    // "Range: base...commit" asks about a branch before it is merged, else the uncommitted work.
+    let range = first.lines().find_map(|l| l.strip_prefix("Range: ")).map(str::trim).filter(|r| !r.starts_with('-'));
+    let mut skipped: Vec<String> = Vec::new();
     let mut parts = Vec::new();
-    for f in &info.files {
-        if secrets::file(&f.file) {
-            skipped.push(&f.file);
-            continue;
+    let mut add = |file: &str, code: &str, change: &dyn Fn() -> Result<String, String>| {
+        if secrets::file(file) {
+            return skipped.push(file.into());
         }
         // One unreadable file must not cost the whole review.
-        let change = diff(repo, f).map_or_else(|_| t!("changes.binary").into(), |lines| lines.join("\n"));
+        let change = change().unwrap_or_else(|_| t!("changes.binary").into());
         if secrets::content(&change) {
-            skipped.push(&f.file);
+            skipped.push(file.into());
         } else {
-            parts.push(format!("=== {} {}\n{change}", f.code, f.file));
+            parts.push(format!("=== {code} {file}\n{change}"));
+        }
+    };
+    match range {
+        Some(range) => {
+            for file in git(repo, &["diff", "--name-only", "-z", "--no-renames", range, "--"])?.split('\0').filter(|f| !f.is_empty()) {
+                add(file, "M", &|| git(repo, &["diff", "--no-renames", range, "--", file]));
+            }
+        }
+        None => {
+            for f in &info.files {
+                add(&f.file, &f.code, &|| diff(repo, f).map(|lines| lines.join("\n")));
+            }
         }
     }
     let mut body = parts.join("\n\n");
