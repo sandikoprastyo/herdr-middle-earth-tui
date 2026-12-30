@@ -90,8 +90,17 @@ pub fn copy(text: &str) {
     let _ = output(&mut Command::new("clip"), &bytes, Duration::from_secs(10));
 }
 
-fn quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
+/// A PowerShell literal string. Curly single quotes end one too, so each is doubled.
+pub fn quote(text: &str) -> String {
+    let mut out = String::from("'");
+    for c in text.chars() {
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}') {
+            out.push(c);
+        }
+        out.push(c);
+    }
+    out.push('\'');
+    out
 }
 
 /// The Windows file or folder dialog; empty when cancelled.
@@ -113,8 +122,8 @@ pub fn pick(title: &str, filter: &str, folder: bool) -> Result<String, String> {
 
 /// Runs a PowerShell script as Administrator: Windows asks before anything starts.
 pub fn run_elevated(script: &str) -> bool {
-    let args = format!("-NoExit -NoProfile -ExecutionPolicy Bypass -File \"{}\"", script.replace('\'', "''"));
-    let command = format!("Start-Process powershell -Verb RunAs -ArgumentList '{args}'");
+    let args = format!("-NoExit -NoProfile -ExecutionPolicy Bypass -File \"{script}\"");
+    let command = format!("Start-Process powershell -Verb RunAs -ArgumentList {}", quote(&args));
     let out = output(Command::new("powershell").args(["-NoProfile", "-Command", &command]), b"", Duration::from_secs(600));
     out.is_ok_and(|o| o.ok)
 }
@@ -122,6 +131,14 @@ pub fn run_elevated(script: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn powershell_reads_a_quoted_path_as_plain_text() {
+        let path = "C:\\x\u{2019}; Write-Output LOLOS; \u{2018}y'z\u{201a}\u{201b}$(1)";
+        let script = format!("[Console]::OutputEncoding = [Text.Encoding]::UTF8; Write-Output {}", quote(path));
+        let out = output(Command::new("powershell").args(["-NoProfile", "-Command", &script]), b"", Duration::from_secs(60)).unwrap();
+        assert_eq!(out.stdout.trim(), path);
+    }
 
     #[test]
     fn feeds_more_than_a_command_line_holds() {

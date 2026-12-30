@@ -71,7 +71,7 @@ pub fn start() {
     }
     // A short-lived PowerShell starts the player, which then outlives this process.
     let args = format!("-NoProfile -STA -ExecutionPolicy Bypass -File \"{}\" -Data \"{}\"", player.display(), data.display());
-    let script = format!("Start-Process powershell -WindowStyle Hidden -ArgumentList '{}'", args.replace('\'', "''"));
+    let script = format!("Start-Process powershell -WindowStyle Hidden -ArgumentList {}", proc::quote(&args));
     let child = Command::new("powershell")
         .args(["-NoProfile", "-Command", &script])
         .stdin(Stdio::null())
