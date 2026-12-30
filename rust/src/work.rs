@@ -1,0 +1,408 @@
+//! The project folder's repos: the Changes view and its review, and the Ringkasan numbers
+//! with the daily update built from them.
+use crate::herdr::text;
+use crate::sources::{self, Fail, Item, Waiting};
+use crate::{data, notes, proc, time};
+use regex_lite::Regex;
+use serde_json::{Value, json};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+const MAX_DIFF_CHARS: usize = 120_000;
+const MAX_NEW_FILE_BYTES: u64 = 200_000;
+const WEEK_MS: i64 = 7 * 86_400_000;
+/// Never sent to the model, whatever the diff contains.
+const SECRET: &str = r"(?i)(^|/)(\.env[^/]*|[^/]*\.env(\.[^/]*)?|[^/]*(secret|credential)[^/]*|sa/.*|[^/]*\.(pem|key|pfx|p12))$";
+
+fn git(repo: &str, args: &[&str]) -> Result<String, String> {
+    let mut command = Command::new("git");
+    command.args(["-C", repo]).args(args);
+    let out = proc::output(&mut command, b"", Duration::from_secs(120)).map_err(|e| format!("git: {e}"))?;
+    if !out.ok {
+        return Err(format!("Command failed: git -C {repo} {}\n{}", args.join(" "), out.stderr.trim()));
+    }
+    Ok(out.stdout.trim().to_string())
+}
+
+fn scan(dir: &Path, depth: usize) -> Vec<PathBuf> {
+    if dir.join(".git").exists() {
+        return vec![dir.to_path_buf()];
+    }
+    let Some(depth) = depth.checked_sub(1) else { return Vec::new() };
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            !name.starts_with('.') && name != "node_modules"
+        })
+        .flat_map(|e| scan(&e.path(), depth))
+        .collect()
+}
+
+fn repos() -> Vec<String> {
+    scan(Path::new(&data::config().workspace), 2).iter().map(|p| p.to_string_lossy().into_owned()).collect()
+}
+
+/// Relative to the project folder; the folder itself may be the one repo.
+fn repo_name(repo: &str) -> String {
+    let workspace = data::config().workspace;
+    let relative = Path::new(repo).strip_prefix(&workspace).ok().map(|p| p.to_string_lossy().replace('\\', "/"));
+    relative
+        .filter(|r| !r.is_empty())
+        .unwrap_or_else(|| Path::new(repo).file_name().unwrap_or_default().to_string_lossy().into_owned())
+}
+
+/// Every repo at once.
+fn each<T: Send>(job: impl Fn(&str) -> T + Sync) -> Vec<(String, T)> {
+    let found = repos();
+    std::thread::scope(|s| {
+        let jobs: Vec<_> = found.iter().map(|repo| s.spawn(|| job(repo))).collect();
+        found.iter().cloned().zip(jobs.into_iter().map(|j| j.join().expect("repo job"))).collect()
+    })
+}
+
+#[derive(Clone)]
+pub struct ChangedFile {
+    pub file: String,
+    pub code: String,
+    pub added: String,
+    pub removed: String,
+}
+
+#[derive(Clone)]
+pub struct Unpushed {
+    pub branch: String,
+    pub commits: u64,
+}
+
+#[derive(Clone)]
+pub struct Repo {
+    pub path: String,
+    pub name: String,
+    pub branch: String,
+    pub files: Vec<ChangedFile>,
+    pub unpushed: Vec<Unpushed>,
+    pub error: Option<String>,
+}
+
+/// New files have no diff yet; their content is the change.
+fn new_file(repo: &str, file: &str) -> Result<Option<Vec<String>>, String> {
+    let full = Path::new(repo).join(file);
+    let info = std::fs::metadata(&full).map_err(|e| e.to_string())?;
+    if info.len() > MAX_NEW_FILE_BYTES {
+        return Ok(None);
+    }
+    let text = String::from_utf8_lossy(&std::fs::read(&full).map_err(|e| e.to_string())?).into_owned();
+    if text.contains('\0') {
+        return Ok(None);
+    }
+    Ok(Some(text.strip_suffix('\n').unwrap_or(&text).split('\n').map(String::from).collect()))
+}
+
+fn changed_files(repo: &str) -> Result<Vec<ChangedFile>, String> {
+    let status = git(repo, &["status", "--porcelain", "-z", "--no-renames", "-uall"])?;
+    let numstat = git(repo, &["diff", "HEAD", "--numstat", "-z", "--no-renames"]).unwrap_or_default();
+    let counts: Vec<(&str, &str, &str)> = numstat
+        .split('\0')
+        .filter_map(|row| {
+            let mut parts = row.trim().splitn(3, '\t');
+            let (added, removed) = (parts.next()?, parts.next()?);
+            Some((parts.next()?, added, removed))
+        })
+        .collect();
+    // git() trims its output, which eats the first row's leading space.
+    let row_of = Regex::new(r"^\s*(\S{1,2})\s+([\s\S]+)$").expect("pattern");
+    Ok(status
+        .split('\0')
+        .filter_map(|row| row_of.captures(row))
+        .map(|m| {
+            let (code, file) = (&m[1], m[2].to_string());
+            let (mut added, mut removed) = ("0".to_string(), "0".to_string());
+            if let Some((_, a, r)) = counts.iter().find(|c| c.0 == file) {
+                (added, removed) = (a.to_string(), r.to_string());
+            } else if code == "??" {
+                if let Ok(lines) = new_file(repo, &file) {
+                    added = lines.map_or("-".into(), |l| l.len().to_string());
+                }
+            }
+            let code = if code == "??" { "?".into() } else { code.chars().take(1).collect() };
+            ChangedFile { file, code, added, removed }
+        })
+        .collect())
+}
+
+/// Local branches holding commits no remote has.
+fn unpushed(repo: &str) -> Result<Vec<Unpushed>, String> {
+    let mut out = Vec::new();
+    for branch in git(repo, &["for-each-ref", "refs/heads", "--format=%(refname:short)"])?.split('\n').filter(|b| !b.is_empty()) {
+        let commits = git(repo, &["rev-list", "--count", &format!("refs/heads/{branch}"), "--not", "--remotes"])?.parse().unwrap_or(0);
+        if commits > 0 {
+            out.push(Unpushed { branch: branch.into(), commits });
+        }
+    }
+    Ok(out)
+}
+
+fn inspect(path: &str) -> Result<Repo, String> {
+    let mut branch = git(path, &["branch", "--show-current"])?;
+    let (files, unpushed) = (changed_files(path)?, unpushed(path)?);
+    if branch.is_empty() {
+        branch = format!("(detached {})", git(path, &["rev-parse", "--short", "HEAD"])?);
+    }
+    Ok(Repo { path: path.into(), name: repo_name(path), branch, files, unpushed, error: None })
+}
+
+pub fn changes() -> Vec<Repo> {
+    each(inspect)
+        .into_iter()
+        .map(|(path, result)| {
+            result.unwrap_or_else(|error| {
+                let name = Path::new(&path).file_name().unwrap_or_default().to_string_lossy().into_owned();
+                Repo { path, name, branch: String::new(), files: Vec::new(), unpushed: Vec::new(), error: Some(error) }
+            })
+        })
+        .collect()
+}
+
+pub fn diff(repo: &str, file: &ChangedFile) -> Result<Vec<String>, String> {
+    if file.code == "?" {
+        let lines = new_file(repo, &file.file)?;
+        return Ok(lines.map_or_else(|| vec!["(file biner atau terlalu besar)".into()], |l| l.iter().map(|l| format!("+{l}")).collect()));
+    }
+    let text = git(repo, &["diff", "HEAD", "--no-renames", "--", &file.file])?;
+    Ok(if text.is_empty() { vec!["(tidak ada perbedaan isi)".into()] } else { text.split('\n').map(String::from).collect() })
+}
+
+fn write_review(note: &Path) -> Result<(), String> {
+    let parsed = notes::parse(note)?;
+    let first = parsed.turns.first().map_or("", |t| t.text.as_str());
+    let repo = first.lines().find_map(|l| l.strip_prefix("Repo: ")).ok_or("Note ini tidak menyebut repo.")?.trim();
+    let info = inspect(repo)?;
+    let secret = Regex::new(SECRET).expect("pattern");
+    let skipped: Vec<&str> = info.files.iter().filter(|f| secret.is_match(&f.file)).map(|f| f.file.as_str()).collect();
+    let mut parts = Vec::new();
+    for f in info.files.iter().filter(|f| !secret.is_match(&f.file)) {
+        parts.push(format!("=== {} {}\n{}", f.code, f.file, diff(repo, f)?.join("\n")));
+    }
+    let mut body = parts.join("\n\n");
+    if let Some((cut, _)) = body.char_indices().nth(MAX_DIFF_CHARS) {
+        body.truncate(cut);
+        body += "\n\n[DIPOTONG: diff terlalu panjang, bagian setelah ini tidak ikut]";
+    }
+    let dir = data::dir().join("review");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let attachment = dir.join(format!("{}.diff.txt", note.file_stem().unwrap_or_default().to_string_lossy()));
+    std::fs::write(&attachment, if body.is_empty() { "(tidak ada perubahan)" } else { &body }).map_err(|e| e.to_string())?;
+    let left = if skipped.is_empty() { String::new() } else { format!(" File rahasia tidak disertakan: {}.", skipped.join(", ")) };
+    let system = notes::PROMPTS["review"].as_str().unwrap_or("");
+    notes::omp(note, system, &format!("Review perubahan {} di branch {}.{left}", info.name, info.branch), &[attachment]);
+    Ok(())
+}
+
+/// `menu review <note>`: reviews the repo named in that note.
+pub fn review(note: &Path) {
+    if let Err(error) = write_review(note) {
+        notes::fail(note, &error);
+    }
+}
+
+pub struct Today {
+    pub name: String,
+    pub branch: String,
+    pub commits: Vec<String>,
+    pub dirty: usize,
+}
+
+fn repo_today(repo: &str) -> Result<Today, String> {
+    // --author may repeat: match either my name or my email as configured for this repo.
+    let authors: Vec<String> =
+        ["user.name", "user.email"].iter().filter_map(|k| git(repo, &["config", k]).ok()).filter(|a| !a.is_empty()).map(|a| format!("--author={a}")).collect();
+    let branch = git(repo, &["branch", "--show-current"])?;
+    let mut log = String::new();
+    if !authors.is_empty() {
+        let mut args = vec!["log", "--all", "--no-merges", "--since=midnight"];
+        args.extend(authors.iter().map(String::as_str));
+        args.push("--pretty=%s");
+        log = git(repo, &args)?;
+    }
+    let status = git(repo, &["status", "--porcelain"])?;
+    let lines = |t: &str| t.split('\n').filter(|l| !l.is_empty()).map(String::from).collect::<Vec<_>>();
+    Ok(Today { name: repo_name(repo), branch, commits: lines(&log), dirty: lines(&status).len() })
+}
+
+pub struct Tasks {
+    pub source: &'static str,
+    /// (status, how many are open)
+    pub statuses: Vec<(String, usize)>,
+    pub due_soon: usize,
+    pub done_today: usize,
+    /// "name [status]" of those updated today.
+    pub touched: Vec<String>,
+}
+
+/// `None` when no board is configured; the panel then leaves the section out.
+fn task_stats() -> Result<Option<Tasks>, Fail> {
+    let Some(source) = sources::tracker()? else { return Ok(None) };
+    let tasks = source.tasks()?;
+    let today = time::midnight_ms();
+    let open: Vec<_> = tasks.iter().filter(|t| !t.finished()).collect();
+    let mut statuses: Vec<(String, usize)> = Vec::new();
+    for t in &open {
+        let name = t.status.to_uppercase();
+        match statuses.iter_mut().find(|s| s.0 == name) {
+            Some(s) => s.1 += 1,
+            None => statuses.push((name, 1)),
+        }
+    }
+    Ok(Some(Tasks {
+        source: source.name(),
+        statuses,
+        due_soon: open.iter().filter(|t| t.due.is_some_and(|d| d < today + WEEK_MS)).count(),
+        done_today: tasks.iter().filter(|t| t.finished() && t.done.is_some_and(|d| d >= today)).count(),
+        touched: tasks.iter().filter(|t| t.updated.is_some_and(|u| u >= today)).map(|t| format!("{} [{}]", t.name, t.status)).collect(),
+    }))
+}
+
+pub struct Collected {
+    pub waiting: Result<Option<Vec<Waiting>>, Fail>,
+    pub created: Result<Option<Vec<Item>>, Fail>,
+    pub tasks: Result<Option<Tasks>, Fail>,
+    pub work: Vec<Today>,
+    pub pull: &'static str,
+}
+
+/// Each source settles alone: an unreachable server still leaves tasks and commits.
+pub fn collect() -> Collected {
+    let connected = || -> Result<Option<sources::Forge>, Fail> {
+        let choice = data::config().forge;
+        if choice == "none" { Ok(None) } else { sources::forge(&choice).map(Some) }
+    };
+    std::thread::scope(|s| {
+        let waiting = s.spawn(|| connected()?.map(|f| f.waiting()).transpose());
+        let created = s.spawn(|| connected()?.map(|f| f.created_since(&time::iso(time::midnight_ms()))).transpose());
+        let tasks = s.spawn(task_stats);
+        let work = each(repo_today).into_iter().filter_map(|(_, r)| r.ok()).collect();
+        Collected {
+            waiting: waiting.join().expect("waiting"),
+            created: created.join().expect("created"),
+            tasks: tasks.join().expect("tasks"),
+            work,
+            pull: if data::config().forge == "gh" { "PR" } else { "MR" },
+        }
+    })
+}
+
+/// Every file below `dir` whose name ends in `suffix`.
+fn files_below(dir: &Path, suffix: &str, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().filter_map(Result::ok) {
+        match entry.file_type() {
+            Ok(t) if t.is_dir() => files_below(&entry.path(), suffix, out),
+            _ => {
+                if entry.file_name().to_string_lossy().ends_with(suffix) {
+                    out.push(entry.path());
+                }
+            }
+        }
+    }
+}
+
+fn session_titles() -> Vec<String> {
+    let mut files = Vec::new();
+    files_below(&data::home().join(".omp").join("agent").join("sessions"), ".jsonl", &mut files);
+    let midnight = time::midnight_ms();
+    let mut titles: Vec<String> = Vec::new();
+    for file in files {
+        let fresh = std::fs::metadata(&file)
+            .and_then(|m| m.modified())
+            .is_ok_and(|at| at.duration_since(std::time::UNIX_EPOCH).is_ok_and(|d| d.as_millis() as i64 >= midnight));
+        if !fresh {
+            continue;
+        }
+        let mut head = Vec::new();
+        if std::fs::File::open(&file).and_then(|f| f.take(2048).read_to_end(&mut head)).is_err() {
+            continue;
+        }
+        let line = String::from_utf8_lossy(&head).split('\n').next().unwrap_or("").to_string();
+        let Ok(first) = serde_json::from_str::<Value>(&line) else { continue };
+        let title = text(&first["title"]);
+        if text(&first["type"]) == "title" && !title.is_empty() && !titles.iter().any(|t| t == title) {
+            titles.push(title.into());
+        }
+    }
+    titles
+}
+
+/// First lines of the vault notes named after the ticket keys, for real ticket titles.
+fn vault_notes(keys: &[String]) -> Vec<String> {
+    let dir = data::config().notes_dir;
+    if dir.is_empty() {
+        return Vec::new();
+    }
+    let mut files = Vec::new();
+    files_below(Path::new(&dir), ".md", &mut files);
+    keys.iter()
+        .flat_map(|key| {
+            files
+                .iter()
+                .filter(|f| f.strip_prefix(&dir).unwrap_or(f).to_string_lossy().to_uppercase().contains(key))
+                .take(2)
+                .filter_map(|f| {
+                    let body = String::from_utf8_lossy(&std::fs::read(f).ok()?).into_owned();
+                    let head: Vec<&str> = body.split('\n').filter(|l| !l.trim().is_empty()).take(6).collect();
+                    Some(format!("{}:\n{}", f.file_name()?.to_string_lossy(), head.join("\n")))
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+fn ticket_keys(prefix: &str, from: &str) -> Vec<String> {
+    let prefix: String = prefix.to_uppercase().chars().filter(char::is_ascii_alphanumeric).collect();
+    let mut keys: Vec<String> = Vec::new();
+    if prefix.is_empty() {
+        return keys;
+    }
+    for m in Regex::new(&format!(r"(?i){prefix}[-_ ]?(\d+)")).expect("pattern").captures_iter(from) {
+        let key = format!("{prefix}-{}", &m[1]);
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    keys
+}
+
+fn facts() -> String {
+    let collected = collect();
+    let active: Vec<&Today> = collected.work.iter().filter(|r| !r.commits.is_empty() || r.dirty > 0).collect();
+    let mentioned: Vec<&str> = active.iter().flat_map(|r| std::iter::once(r.branch.as_str()).chain(r.commits.iter().map(String::as_str))).collect();
+    let keys = ticket_keys(&data::config().ticket_prefix, &mentioned.join(" "));
+    let name = git(".", &["config", "--global", "user.name"]).unwrap_or_else(|_| "Saya".into());
+    let created = collected.created.as_ref().ok().and_then(Option::as_ref);
+    let tasks = collected.tasks.as_ref().ok().and_then(Option::as_ref);
+    let failed: Vec<&str> = [collected.created.as_ref().err(), collected.tasks.as_ref().err()].into_iter().flatten().map(|f| f.message.as_str()).collect();
+    let all = json!({
+        "tanggal": time::today(),
+        "nama": name,
+        "repo_aktif": active.iter().map(|r| json!({ "name": r.name, "branch": r.branch, "commits": r.commits, "dirty": r.dirty })).collect::<Vec<_>>(),
+        "task_berubah_hari_ini": tasks.map_or_else(Vec::new, |t| t.touched.clone()),
+        "mr_dibuat_hari_ini": created.map_or_else(Vec::new, |c| c.iter().map(|m| format!("{} {} [{}]", m.id, m.title, m.state)).collect()),
+        "judul_sesi_agent_hari_ini": session_titles(),
+        "catatan_vault": vault_notes(&keys),
+        "sumber_gagal": failed,
+    });
+    serde_json::to_string_pretty(&all).unwrap_or_default()
+}
+
+/// `menu daily <note>`: writes the daily update as Gandalf's reply in that note.
+pub fn daily(note: &Path) {
+    // A personal daily skill wins over the bundled format.
+    let skill = data::home().join(".omp").join("agent").join("skills").join("daily").join("SKILL.md");
+    let format = std::fs::read_to_string(skill).unwrap_or_else(|_| include_str!("../../src/daily.md").into());
+    let system = format!("{format}\n\nKamu tidak punya tool. Semua konteks sudah dikumpulkan di pesan pengguna; pakai hanya data itu dan jangan mengarang. Balas hanya teks daily-nya.");
+    notes::omp(note, &system, &format!("Data hari ini:\n{}", facts()), &[]);
+}

@@ -1,12 +1,18 @@
 //! `menu` draws the rail; `menu --toggle` and `menu --ensure` open or close it;
-//! `menu status` is Herdr's status line; `menu wiki <key>` is a page in its own tab.
+//! `menu status` is Herdr's status line; `menu wiki <key>` is a page in its own tab;
+//! `menu gandalf|review|daily <note>` are the background jobs that answer a note.
 mod console;
 mod data;
 mod herdr;
 mod music;
+mod notes;
+mod proc;
+mod sources;
 mod status;
+mod time;
 mod ui;
 mod wiki;
+mod work;
 mod worker;
 
 fn main() {
@@ -20,6 +26,15 @@ fn main() {
         },
         Some("wiki") => {
             wiki::run(args.next(), args.next().as_deref() == Some("rare"));
+            Ok(())
+        }
+        Some(job @ ("gandalf" | "review" | "daily")) => {
+            let Some(note) = args.next().map(std::path::PathBuf::from) else { std::process::exit(2) };
+            match job {
+                "gandalf" => notes::answer(&note),
+                "review" => work::review(&note),
+                _ => work::daily(&note),
+            }
             Ok(())
         }
         _ => {
