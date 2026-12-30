@@ -59,6 +59,7 @@ fn main() {
             }
             Ok(())
         }
+        _ if install::not_installed() => install::welcome(),
         _ => {
             ui::run();
             Ok(())

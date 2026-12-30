@@ -202,6 +202,8 @@
   "usage.unreadable": { "en": "claude's answer could not be read", "id": "jawaban claude tidak terbaca" },
 
   "install.usage": { "en": "Usage: menu install|uninstall [--no-herdr] [--no-font]", "id": "Pakai: menu install|uninstall [--no-herdr] [--no-font]" },
+  "install.welcome": { "en": "Middle-earth for the Herdr TUI is not installed by opening this file.\nInstall it now? Herdr and git must be installed first. [y/N]", "id": "Middle-earth untuk Herdr TUI tidak terpasang hanya dengan membuka file ini.\nPasang sekarang? Herdr dan git harus sudah terpasang. [y/N]" },
+  "install.close": { "en": "Press Enter to close.", "id": "Tekan Enter untuk menutup." },
   "install.noFolder": { "en": "{name} is not set.", "id": "{name} belum diatur." },
   "install.leftover": { "en": "An old command remains in {file}, line {line}: remove it yourself.", "id": "Masih ada perintah lama di {file}, baris {line}: hapus sendiri." },
   "uninstall.config": { "en": "Theme and menu entries removed from config.toml. The file from before is {file}; earlier .bak-* files beside it hold your settings from before the install.", "id": "Tema dan menu dihapus dari config.toml. File sebelumnya ada di {file}; file .bak-* yang lebih lama di sebelahnya menyimpan setelan lu sebelum dipasang." },

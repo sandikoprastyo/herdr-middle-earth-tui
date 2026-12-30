@@ -78,6 +78,32 @@ pub struct Options {
     pub font: bool,
 }
 
+/// True for a copy of the program that is not the installed one: a download opened by a
+/// double click, or typed without a command. It has no menu to show, only an install to offer.
+pub fn not_installed() -> bool {
+    let same = |a: &Path, b: &Path| matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b);
+    match (Paths::from_env(), std::env::current_exe()) {
+        (Ok(paths), Ok(exe)) => !exe.parent().is_some_and(|dir| same(dir, &paths.app())),
+        _ => false,
+    }
+}
+
+/// Asks before installing, and waits before returning so a double-clicked window stays readable.
+pub fn welcome() -> Result<(), String> {
+    let mut answer = String::new();
+    let read = |line: &mut String| std::io::stdin().read_line(line).is_ok_and(|n| n > 0);
+    say(t!("install.welcome"));
+    // No console input (a pipe, a script) means no consent.
+    if !read(&mut answer) || !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes" | "ya") {
+        say(t!("install.usage"));
+    } else if let Err(error) = run(false, std::iter::empty()) {
+        say(error);
+    }
+    say(t!("install.close"));
+    read(&mut answer);
+    Ok(())
+}
+
 /// `menu install|uninstall [--no-herdr] [--no-font]`. An unknown argument changes nothing.
 pub fn run(uninstall: bool, args: impl Iterator<Item = String>) -> Result<(), String> {
     let mut options = Options { herdr: true, font: true };

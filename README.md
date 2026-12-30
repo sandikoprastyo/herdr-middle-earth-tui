@@ -81,6 +81,8 @@ Unblock-File .\menu.exe
 .\menu.exe install
 ```
 
+Opening `menu.exe` without a command (a double click) asks whether to install. Afterwards, open Windows Terminal, click `˅` beside the tabs and choose **Herdr Middle-earth**.
+
 The program is not code-signed. `menu.exe.sha256` beside it in the release holds its checksum.
 
 **From source** (needs [Rust](https://rustup.rs) 1.88+):
