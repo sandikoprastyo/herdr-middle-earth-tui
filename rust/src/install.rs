@@ -1,12 +1,12 @@
-//! `menu install` and `menu uninstall`. Everything the installer needs is inside the binary.
+//! `hme-tui install` and `hme-tui uninstall`. Everything the installer needs is inside the binary.
 //! Running it again is safe: notes, settings and tokens are never overwritten, and a file of
 //! yours is backed up before it changes.
 use crate::brain::Brain;
 use crate::herdr::{self, list, text};
+use crate::wizard::{self, Door, Wanted, found};
 use crate::{data, font, proc, songs};
 use regex_lite::Regex;
 use serde_json::{Map, Value, json};
-use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -18,16 +18,17 @@ const SOUNDS: [(&str, &[u8]); 2] = [
     ("needs-you.mp3", include_bytes!("../../assets/needs-you.mp3")),
 ];
 pub const PROFILE: &str = "Herdr Middle-earth";
-/// Optional programs the installer offers: name, the vendor's own Windows install command,
-/// and what to run afterwards to sign in.
-const TOOLS: [(&str, &str, &str); 5] = [
-    ("omp", "irm https://omp.sh/install.ps1 | iex", "omp"),
-    ("claude", "irm https://claude.ai/install.ps1 | iex", "claude"),
-    ("agy", "irm https://antigravity.google/cli/install.ps1 | iex", "agy"),
-    ("gh", "winget install --id GitHub.cli -e --source winget", "gh auth login"),
-    ("glab", "winget install --id GLab.GLab -e --source winget", "glab auth login"),
+pub const EXE: &str = "hme-tui.exe";
+/// The program's name up to 1.1.1.
+const OLD_EXE: &str = "menu.exe";
+/// The slash commands of extras/, each with its place under the user's profile folder.
+const COMMANDS: [(&str, &str); 5] = [
+    (r".claude\commands\gandalf.md", include_str!("../../extras/claude/commands/gandalf.md")),
+    (r".claude\commands\task.md", include_str!("../../extras/claude/commands/task.md")),
+    (r".omp\agent\commands\gandalf.md", include_str!("../../extras/omp/commands/gandalf.md")),
+    (r".omp\agent\commands\task.md", include_str!("../../extras/omp/commands/task.md")),
+    (r".omp\agent\extensions\fellowship.ts", include_str!("../../extras/omp/extensions/fellowship.ts")),
 ];
-const EXE: &str = "menu.exe";
 /// What earlier versions put in app/ and beside the data.
 const OLD_APP: &[&str] = &[
     "cast.ts", "changes.ts", "clickup.ts", "config.ts", "conflicts.ts", "daily.md", "eye.ts", "fellowship.ts", "font.ts", "forge.ts", "gandalf.ts", "i18n.ts", "icons.ts",
@@ -41,6 +42,8 @@ pub struct Paths {
     pub local: PathBuf,
     /// Herdr's config.toml, which HERDR_CONFIG_PATH may move.
     pub config: PathBuf,
+    /// The user's profile folder, where the agents look for commands.
+    pub home: PathBuf,
 }
 
 impl Paths {
@@ -48,7 +51,7 @@ impl Paths {
         let dir = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute()).ok_or_else(|| t!("install.noFolder", name = name));
         let (appdata, local) = (dir("APPDATA")?, dir("LOCALAPPDATA")?);
         let config = std::env::var_os("HERDR_CONFIG_PATH").map_or_else(|| appdata.join("herdr").join("config.toml"), PathBuf::from);
-        Ok(Paths { appdata, local, config })
+        Ok(Paths { appdata, local, config, home: dir("USERPROFILE")? })
     }
 
     fn herdr(&self) -> PathBuf {
@@ -98,29 +101,39 @@ pub fn not_installed() -> bool {
     }
 }
 
-/// Asks before installing, and waits before returning so a double-clicked window stays readable.
+/// A double click: a menu to install, or to hand the install to an agent CLI. Waits before
+/// returning so the window stays readable.
 pub fn welcome() -> Result<(), String> {
-    let mut answer = String::new();
-    let read = |line: &mut String| std::io::stdin().read_line(line).is_ok_and(|n| n > 0);
-    say(t!("install.welcome"));
-    // No console input (a pipe, a script) means no consent.
-    if !read(&mut answer) || !yes(&answer) {
+    // No console (a pipe, a script) means no consent.
+    if !wizard::interactive() {
         say(t!("install.usage"));
-    } else if let Err(error) = run(false, std::iter::empty()) {
-        say(error);
+        return Ok(());
+    }
+    wizard::banner();
+    match wizard::front_door() {
+        Door::Install => {
+            if let Err(error) = run(false, std::iter::empty()) {
+                say(error);
+            }
+        }
+        Door::Helper => wizard::hand_over(&std::env::current_exe().map_err(|e| e.to_string())?),
+        Door::Quit => return Ok(()),
     }
     say(t!("install.close"));
-    read(&mut answer);
+    let _ = std::io::stdin().read_line(&mut String::new());
     Ok(())
 }
 
-/// `menu install|uninstall [--no-herdr] [--no-font]`. An unknown argument changes nothing.
-pub fn run(uninstall: bool, args: impl Iterator<Item = String>) -> Result<(), String> {
+/// `hme-tui install|uninstall`, see `install.usage`. An unknown argument changes nothing.
+pub fn run(uninstall: bool, mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let mut options = Options { herdr: true, font: true };
-    for arg in args {
+    let mut wanted = Wanted::default();
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "--no-herdr" => options.herdr = false,
             "--no-font" => options.font = false,
+            "--yes" if !uninstall => wanted.yes = true,
+            flag if !uninstall && args.next().is_some_and(|value| wanted.flag(flag, &value)) => {}
             _ => return Err(t!("install.usage").into()),
         }
     }
@@ -128,46 +141,73 @@ pub fn run(uninstall: bool, args: impl Iterator<Item = String>) -> Result<(), St
     if uninstall {
         return self::uninstall(&paths, options);
     }
-    if options.herdr && !found("herdr") {
-        return Err(t!("install.herdr").into());
+    // Menus for what the flags left open; with everything given, or no console, none.
+    let ask = wizard::interactive() && !wanted.complete();
+    if ask && !wizard::ask(&mut wanted, options.herdr) {
+        return Err(t!("wizard.cancelled").into());
     }
-    if !found("git") {
-        return Err(t!("install.git").into());
-    }
+    wizard::provide(&wanted, options.herdr, ask)?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     install(&paths, options, &exe)?;
-    offer_tools();
+    save_choices(&paths, &wanted)?;
+    // After saving, so it names the brain just chosen.
+    let brain = Brain::chosen().name();
+    if !found(brain) {
+        // opencode can't be one, so someone with only that is told what Gandalf needs.
+        let only_opencode = !wanted.agents.is_empty() && wanted.agents.iter().all(|a| a.name == "opencode");
+        say(if only_opencode { t!("wizard.noBrain").to_string() } else { t!("install.brain", program = brain) });
+    }
+    if options.herdr {
+        offer_integrations(&wanted);
+    }
+    wizard::next_steps(&wanted);
     Ok(())
 }
 
-fn found(program: &str) -> bool {
-    proc::output(Command::new("where").arg(program), b"", Duration::from_secs(30)).is_ok_and(|out| out.ok)
+/// Writes what was chosen into the menu's settings, leaving the rest as it was.
+fn save_choices(paths: &Paths, wanted: &Wanted) -> Result<(), String> {
+    let mut patch = Map::new();
+    let mut set = |key: &str, value: Option<&str>| {
+        if let Some(value) = value {
+            patch.insert(key.into(), json!(value));
+        }
+    };
+    set("language", wanted.language);
+    set("forge", wanted.forge.map(|f| f.name));
+    set("kanban", wanted.kanban);
+    // Gandalf keeps the brain chosen before when it is among these; opencode can't be one.
+    let brains: Vec<&str> = wanted.agents.iter().map(|a| a.name).filter(|n| Brain::named(n).name() == *n && found(n)).collect();
+    let now = data::config().brain;
+    set("brain", brains.iter().find(|b| **b == now).or(brains.first()).copied());
+    if patch.is_empty() {
+        return Ok(());
+    }
+    data::save_to(&paths.data().join("config.json"), Value::Object(patch))
 }
 
-/// Asks about each missing tool and runs its install command only on a typed yes.
-/// Without a console there is nobody to ask, so nothing is offered.
-fn offer_tools() {
-    if !std::io::stdin().is_terminal() {
+/// Asks about each agent on `PATH` whose Herdr integration is missing or old, and installs it
+/// only on a typed yes, or with `--yes`. When agents were chosen, only those.
+fn offer_integrations(wanted: &Wanted) {
+    if !wanted.yes && !wizard::interactive() {
         return;
     }
-    for (program, command, login) in TOOLS {
-        if found(program) {
+    let Ok(status) = herdr::run(&["integration", "status"]) else { return };
+    for (program, name) in herdr::INTEGRATIONS {
+        let left_out = !wanted.agents.is_empty() && !wanted.agents.iter().any(|a| a.name == program);
+        if left_out || herdr::integration_state(&status, name).is_none_or(herdr::integration_current) || !found(program) {
             continue;
         }
-        say(t!("install.tool", program = program, command = command));
-        let mut answer = String::new();
-        if std::io::stdin().read_line(&mut answer).is_err() || !yes(&answer) {
-            continue;
+        let command = format!("herdr integration install {name}");
+        if !wanted.yes {
+            say(t!("install.integration", program = program, command = command));
+            let mut answer = String::new();
+            if std::io::stdin().read_line(&mut answer).is_err() || !yes(&answer) {
+                continue;
+            }
         }
-        // The console is handed over: the installer prints its own progress and questions.
-        // PowerShell reports success after a failed download or a failed winget unless told otherwise.
-        // `try` catches those without changing how the vendor's script itself handles errors.
-        let script = format!("try {{ {command} }} catch {{ Write-Output $_; exit 1 }}; exit $LASTEXITCODE");
-        let status = Command::new("powershell").args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script]).status();
-        if status.is_ok_and(|s| s.success()) {
-            say(t!("install.toolDone", program = program, login = login));
-        } else {
-            say(t!("install.toolFailed", program = program, command = command));
+        match herdr::run(&["integration", "install", name]) {
+            Ok(_) => say(t!("install.integrationDone", program = program)),
+            Err(error) => say(t!("install.integrationFailed", program = program, error = error, command = command)),
         }
     }
 }
@@ -222,7 +262,8 @@ fn place_exe(from: &Path, app: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(app).map_err(at(app))?;
     // Copies set aside earlier go once nothing runs them.
     for entry in std::fs::read_dir(app).into_iter().flatten().flatten() {
-        if entry.file_name().to_string_lossy().starts_with("menu.exe.old-") {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if [EXE, OLD_EXE].iter().any(|exe| name.strip_prefix(exe).is_some_and(|rest| rest.starts_with(".old-"))) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -232,10 +273,24 @@ fn place_exe(from: &Path, app: &Path) -> Result<PathBuf, String> {
         return Ok(to);
     }
     if to.exists() {
-        std::fs::rename(&to, app.join(format!("menu.exe.old-{}", stamp()))).map_err(at(&to))?;
+        std::fs::rename(&to, app.join(format!("{EXE}.old-{}", stamp()))).map_err(at(&to))?;
     }
     std::fs::write(&to, bytes).map_err(at(&to))?;
     Ok(to)
+}
+
+/// Takes the program under its old name away, so nothing keeps running the old version by mistake.
+/// One that is still running can't be deleted: it is renamed, and goes with the next install.
+/// True when there was one.
+fn retire_old_exe(app: &Path) -> Result<bool, String> {
+    let old = app.join(OLD_EXE);
+    if !old.exists() {
+        return Ok(false);
+    }
+    if std::fs::remove_file(&old).is_err() {
+        std::fs::rename(&old, app.join(format!("{OLD_EXE}.old-{}", stamp()))).map_err(at(&old))?;
+    }
+    Ok(true)
 }
 
 fn plugin_manifest(exe: &Path) -> String {
@@ -529,6 +584,32 @@ fn remove(path: &Path) {
     let _ = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
 }
 
+/// Whether the file holds this text, however its lines end.
+fn holds(file: &Path, text: &str) -> bool {
+    std::fs::read_to_string(file).is_ok_and(|old| old.replace("\r\n", "\n") == text.replace("\r\n", "\n"))
+}
+
+/// Writes the slash commands. A different file of the same name is copied aside first.
+fn add_commands(home: &Path) -> Result<(), String> {
+    let mut added = false;
+    for (name, content) in COMMANDS {
+        let file = home.join(name);
+        if holds(&file, content) {
+            continue;
+        }
+        if file.exists() {
+            let copy = backup(&file)?;
+            say(t!("install.commandKept", file = file.display(), copy = copy.display()));
+        }
+        put(&file, content.as_bytes())?;
+        added = true;
+    }
+    if added {
+        say(t!("install.commands"));
+    }
+    Ok(())
+}
+
 /// `source` is the program to install: this one.
 pub fn install(paths: &Paths, options: Options, source: &Path) -> Result<(), String> {
     let (data, app) = (paths.data(), paths.app());
@@ -579,11 +660,14 @@ pub fn install(paths: &Paths, options: Options, source: &Path) -> Result<(), Str
     // Last, so a failure above leaves the old installation's files in place.
     OLD_APP.iter().for_each(|name| remove(&app.join(name)));
     OLD_DATA.iter().for_each(|name| remove(&data.join(name)));
-
-    let brain = Brain::chosen().name();
-    if !found(brain) {
-        say(t!("install.brain", program = brain));
+    if retire_old_exe(&app)? {
+        say(t!("install.renamed", exe = exe.display()));
     }
+    // Optional: a folder that can't be written doesn't undo the rest.
+    if let Err(error) = add_commands(&paths.home) {
+        say(error);
+    }
+
     say(t!("install.done", app = app.display()));
     Ok(())
 }
@@ -592,7 +676,7 @@ pub fn install(paths: &Paths, options: Options, source: &Path) -> Result<(), Str
 fn remove_app(app: &Path) -> Result<(), String> {
     if let (Ok(exe), Ok(inside)) = (std::env::current_exe().and_then(std::fs::canonicalize), std::fs::canonicalize(app)) {
         if exe.starts_with(inside) {
-            let aside = std::env::temp_dir().join(format!("middle-earth-menu-{}.exe", stamp()));
+            let aside = std::env::temp_dir().join(format!("middle-earth-hme-tui-{}.exe", stamp()));
             std::fs::rename(&exe, aside).map_err(at(&exe))?;
         }
     }
@@ -663,6 +747,13 @@ pub fn uninstall(paths: &Paths, options: Options) -> Result<(), String> {
         }
         if std::fs::remove_file(&file).is_err() {
             say(t!("uninstall.inUse", path = file.display()));
+        }
+    }
+    // A command changed since it was written is the person's own now.
+    for (name, content) in COMMANDS {
+        let file = paths.home.join(name);
+        if holds(&file, content) {
+            remove(&file);
         }
     }
     stop_music(&data);
@@ -744,11 +835,12 @@ command = "node C:/Users/x/AppData/Roaming/herdr/middle-earth/rail.js --toggle"
         let root = std::env::temp_dir().join(format!("hme-install-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let appdata = root.join("app data");
-        let paths = Paths { config: appdata.join("herdr").join("config.toml"), appdata, local: root.join("local") };
+        let paths = Paths { config: appdata.join("herdr").join("config.toml"), appdata, local: root.join("local"), home: root.join("home") };
+        let (own, ours) = (paths.home.join(COMMANDS[0].0), paths.home.join(COMMANDS[4].0));
         let terminal = paths.local.join(r"Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState\settings.json");
         let data = paths.data();
         let mine = [(data.join(".env"), "TOKEN=x\n"), (data.join("inbox").join("note.md"), "# note\n"), (data.join("config.json"), "{ \"language\": \"id\" }")];
-        for (file, content) in mine.iter().chain(&[(paths.config.clone(), OLD), (terminal.clone(), "{ \"profiles\": {} }"), (data.join("app").join("rail.ts"), "old")]) {
+        for (file, content) in mine.iter().chain(&[(paths.config.clone(), OLD), (terminal.clone(), "{ \"profiles\": {} }"), (data.join("app").join("rail.ts"), "old"), (own.clone(), "my gandalf")]) {
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, content).unwrap();
         }
@@ -758,7 +850,7 @@ command = "node C:/Users/x/AppData/Roaming/herdr/middle-earth/rail.js --toggle"
         let options = Options { herdr: false, font: false };
         let snapshot = |paths: &Paths| {
             let mut files = Vec::new();
-            let mut dirs = vec![paths.appdata.clone(), paths.local.clone()];
+            let mut dirs = vec![paths.appdata.clone(), paths.local.clone(), paths.home.clone()];
             while let Some(dir) = dirs.pop() {
                 for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
                     let path = entry.path();
@@ -773,6 +865,9 @@ command = "node C:/Users/x/AppData/Roaming/herdr/middle-earth/rail.js --toggle"
         let first = snapshot(&paths);
         install(&paths, options, &source).unwrap();
         assert_eq!(snapshot(&paths), first, "a second install adds no file, not even a backup");
+        assert!(COMMANDS.iter().all(|(name, content)| holds(&paths.home.join(name), content)));
+        let kept: Vec<_> = std::fs::read_dir(own.parent().unwrap()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("gandalf.md.bak-")).collect();
+        assert_eq!(kept.iter().map(|e| std::fs::read_to_string(e.path()).unwrap()).collect::<Vec<_>>(), ["my gandalf"]);
         assert!(data.join("app").join(EXE).exists() && !data.join("app").join("rail.ts").exists());
         assert!(data.join("music").join("santai.wav").exists() && paths.fragment().join("middle-earth.json").exists());
         assert_eq!(font_files(&paths.fonts()).len(), 1);
@@ -784,7 +879,9 @@ command = "node C:/Users/x/AppData/Roaming/herdr/middle-earth/rail.js --toggle"
         install(&paths, options, &source).unwrap();
         assert_eq!(std::fs::read(data.join("app").join(EXE)).unwrap(), b"newer program");
 
+        std::fs::write(&ours, "changed by me").unwrap();
         uninstall(&paths, options).unwrap();
+        assert!(!own.exists() && std::fs::read_to_string(&ours).unwrap() == "changed by me", "only untouched commands go");
         assert!(!paths.app().exists() && !paths.fragment().exists());
         assert!(font_files(&paths.fonts()).is_empty());
         assert!(!paths.herdr().join("sounds").join("done-alert.mp3").exists());

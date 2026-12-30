@@ -152,3 +152,40 @@ pub fn toggle() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// The agents the menu knows, each with the name Herdr gives its integration. An integration
+/// tells Herdr which session an agent is in: without it a hero's name does not follow the
+/// session and the board can't read its log. For omp and opencode it reports the status too.
+pub const INTEGRATIONS: [(&str, &str); 4] = [("omp", "omp"), ("claude", "claude"), ("agy", "antigravity-cli"), ("opencode", "opencode")];
+
+/// One integration's state in the output of `herdr integration status`, e.g.
+/// "current (v10) (C:\\...)" or "not installed (C:\\...)". None when Herdr does not list it.
+pub fn integration_state<'a>(status: &'a str, name: &str) -> Option<&'a str> {
+    status.lines().filter_map(|line| line.split_once(": ")).find(|(key, _)| key.trim() == name).map(|(_, state)| state.trim())
+}
+
+/// Whether the integration needs no install or update.
+pub fn integration_current(state: &str) -> bool {
+    state.starts_with("current")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STATUS: &str = "pi: not installed (C:\\Users\\x\\.pi\\agent\\extensions\\herdr-agent-state.ts)\n\
+        omp: current (v10) (C:\\Users\\x\\.omp\\agent\\extensions\\herdr-omp-agent-state.ts)\n\
+        claude: not installed (C:\\Users\\x\\.claude\\hooks\\herdr-agent-state.ps1)\n\
+        letta (experimental): outdated (v0)\n";
+
+    #[test]
+    fn reads_each_integration_by_its_exact_name() {
+        assert!(integration_current(integration_state(STATUS, "omp").unwrap()));
+        assert!(!integration_current(integration_state(STATUS, "claude").unwrap()));
+        assert!(integration_state(STATUS, "claude").unwrap().starts_with("not installed"));
+        // "pi" is not a prefix match for anything else, and an unlisted agent is None, not "current".
+        assert!(integration_state(STATUS, "antigravity-cli").is_none());
+        assert!(integration_state(STATUS, "letta").is_none());
+    }
+}
+

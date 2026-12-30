@@ -48,19 +48,52 @@ const QUICK_EDIT: u32 = 0x0040;
 const EXTENDED_FLAGS: u32 = 0x0080;
 const VT_INPUT: u32 = 0x0200;
 // Output: VT sequences.
-const VT_OUTPUT: u32 = 0x0001 | 0x0004 | 0x0008;
+const VT_OUTPUT: u32 = 0x0001 | 0x0004;
+const NO_AUTO_RETURN: u32 = 0x0008;
 
-pub fn raw_mode() {
+fn add_mode(id: u32, flags: u32) {
     unsafe {
-        let (input, output) = (GetStdHandle(STDIN), GetStdHandle(STDOUT));
+        let handle = GetStdHandle(id);
+        let mut mode = 0;
+        if GetConsoleMode(handle, &mut mode) != 0 {
+            SetConsoleMode(handle, mode | flags);
+        }
+    }
+}
+
+/// Lets the output take VT sequences, colors and cursor moves, with "\n" still starting a line.
+pub fn colors() {
+    add_mode(STDOUT, VT_OUTPUT);
+}
+
+fn raw_input() {
+    unsafe {
+        let input = GetStdHandle(STDIN);
         let mut mode = 0;
         if GetConsoleMode(input, &mut mode) != 0 {
             SetConsoleMode(input, (mode & !(COOKED | QUICK_EDIT)) | EXTENDED_FLAGS | VT_INPUT);
         }
-        if GetConsoleMode(output, &mut mode) != 0 {
-            SetConsoleMode(output, mode | VT_OUTPUT);
-        }
     }
+}
+
+/// For the rail, which places everything it draws itself.
+pub fn raw_mode() {
+    raw_input();
+    add_mode(STDOUT, VT_OUTPUT | NO_AUTO_RETURN);
+}
+
+/// Runs `work` with keys arriving as they are pressed, then gives the input back as it was: what
+/// runs next, an installer or a typed answer, expects whole lines.
+pub fn with_raw<T>(work: impl FnOnce() -> T) -> T {
+    let mut mode = 0;
+    let had = unsafe { GetConsoleMode(GetStdHandle(STDIN), &mut mode) } != 0;
+    raw_input();
+    colors();
+    let out = work();
+    if had {
+        unsafe { SetConsoleMode(GetStdHandle(STDIN), mode | EXTENDED_FLAGS) };
+    }
+    out
 }
 
 /// Stops children from inheriting our standard handles.

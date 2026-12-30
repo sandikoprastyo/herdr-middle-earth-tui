@@ -1,9 +1,9 @@
-//! `menu` draws the rail; `menu --toggle` and `menu --ensure` open or close it;
-//! `menu status` is Herdr's status line; `menu wiki <key>` is a page in its own tab;
-//! `menu gandalf|review|daily|eye <note>` are the background jobs that answer a note;
-//! `menu tasks` lists the open tracker tasks and `menu claude-status` is Claude Code's status line;
-//! `menu report <json>` writes the note about a finished turn; `menu doctor` checks the setup;
-//! `menu install` and `menu uninstall` set it all up or take it away.
+//! `hme-tui` draws the rail; `hme-tui --toggle` and `hme-tui --ensure` open or close it;
+//! `hme-tui status` is Herdr's status line; `hme-tui wiki <key>` is a page in its own tab;
+//! `hme-tui gandalf|review|daily|eye <note>` are the background jobs that answer a note;
+//! `hme-tui tasks` lists the open tracker tasks and `hme-tui claude-status` is Claude Code's status line;
+//! `hme-tui report <json>` writes the note about a finished turn; `hme-tui doctor` checks the setup;
+//! `hme-tui install` and `hme-tui uninstall` set it all up or take it away.
 #[macro_use]
 mod text;
 mod brain;
@@ -31,6 +31,7 @@ mod tasks;
 mod time;
 mod ui;
 mod wiki;
+mod wizard;
 mod work;
 mod worker;
 

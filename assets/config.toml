@@ -55,7 +55,7 @@ pane_gaps = true
 pane_borders = "auto"
 pane_scrollbars = false
 tab_bar_right = [
-  { type = "command", command = 'call "%APPDATA%\herdr\middle-earth\app\menu.exe" status', interval_seconds = 5, timeout_seconds = 20 },
+  { type = "command", command = 'call "%APPDATA%\herdr\middle-earth\app\hme-tui.exe" status', interval_seconds = 5, timeout_seconds = 20 },
 ]
 
 [ui.sidebar.agents]

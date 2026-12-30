@@ -1,9 +1,10 @@
 //! What the board views read: pull/merge requests and issues through gh or glab (their own
-//! login), tasks from Jira or ClickUp over HTTPS. Read only.
+//! login), tasks from Jira, ClickUp or Trello over HTTPS. Read only.
 use crate::data;
 use crate::herdr::{list, text};
 use crate::proc;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::process::Command;
 use std::time::Duration;
 
@@ -456,10 +457,71 @@ fn clickup_tasks() -> Result<Vec<Task>, Fail> {
     })
 }
 
+/// The key and token travel as a header, never in the address.
+fn trello_authorization() -> Result<String, Fail> {
+    let secret = |name: &str| data::secret(name).ok_or_else(|| Fail::from(t!("trello.noToken", file = data::env_file().display())));
+    Ok(format!("OAuth oauth_consumer_key=\"{}\", oauth_token=\"{}\"", secret("TRELLO_API_KEY")?, secret("TRELLO_TOKEN")?))
+}
+
+fn trello_get(endpoint: &str, authorization: &str) -> Result<Value, Fail> {
+    match get(&format!("https://api.trello.com/1{endpoint}"), authorization, t!("trello.unreachable").into())? {
+        (401, _) => Err(t!("trello.denied", file = data::env_file().display()).into()),
+        (200..300, reply) => Ok(reply),
+        (code, _) => Err(t!("trello.failed", status = code).into()),
+    }
+}
+
+/// Cards as tasks, newest activity first. Trello has no workflow states: the list a card is in is
+/// its status, and it is done when its due date is ticked or the list is named so.
+fn trello_board(boards: &Value, cards: &Value) -> Vec<Task> {
+    // List id -> (board, list, place on the board).
+    let lists: HashMap<&str, (&str, &str, usize)> = list(boards)
+        .iter()
+        .flat_map(|board| list(&board["lists"]).iter().enumerate().map(move |(at, l)| (text(&l["id"]), (text(&board["name"]), text(&l["name"]), at))))
+        .collect();
+    let time = |v: &Value| v.as_str().and_then(crate::time::parse_ms);
+    let mut tasks: Vec<Task> = list(cards)
+        .iter()
+        .filter_map(|card| {
+            // A card of a closed board has no list here.
+            let &(board, column, at) = lists.get(text(&card["idList"]))?;
+            let name = column.to_lowercase();
+            let done = card["dueComplete"].as_bool() == Some(true) || ["done", "selesai", "complete"].iter().any(|w| name.starts_with(w));
+            let updated = time(&card["dateLastActivity"]);
+            Some(Task {
+                id: text(&card["shortLink"]).into(),
+                description: text(&card["desc"]).into(),
+                name: text(&card["name"]).into(),
+                url: text(&card["url"]).into(),
+                list: board.into(),
+                priority: String::new(),
+                status: column.into(),
+                kind: if done { "done" } else if at == 0 { "open" } else { "custom" }.into(),
+                order: at as f64,
+                due: time(&card["due"]),
+                done: updated.filter(|_| done),
+                updated,
+            })
+        })
+        .collect();
+    tasks.sort_by_key(|t| std::cmp::Reverse(t.updated));
+    tasks
+}
+
+fn trello_tasks() -> Result<Vec<Task>, Fail> {
+    let key = trello_authorization()?;
+    let (boards, cards) = both(
+        || trello_get("/members/me/boards?filter=open&fields=name&lists=open", &key),
+        || trello_get("/members/me/cards?filter=visible&fields=name,desc,shortLink,url,idList,due,dueComplete,dateLastActivity", &key),
+    )?;
+    Ok(trello_board(&boards, &cards))
+}
+
 #[derive(Clone, Copy)]
 pub enum Tracker {
     Jira,
     Clickup,
+    Trello,
 }
 
 impl Tracker {
@@ -467,6 +529,7 @@ impl Tracker {
         match choice {
             "jira" => Some(Tracker::Jira),
             "clickup" => Some(Tracker::Clickup),
+            "trello" => Some(Tracker::Trello),
             _ => None,
         }
     }
@@ -475,6 +538,7 @@ impl Tracker {
         match self {
             Tracker::Jira => "Jira",
             Tracker::Clickup => "ClickUp",
+            Tracker::Trello => "Trello",
         }
     }
 
@@ -482,6 +546,7 @@ impl Tracker {
         match self {
             Tracker::Jira => jira_tasks(),
             Tracker::Clickup => clickup_tasks(),
+            Tracker::Trello => trello_tasks(),
         }
     }
 
@@ -492,6 +557,7 @@ impl Tracker {
                 Ok(text(&jira.get(&format!("/rest/api/{}/myself", if jira.cloud { 3 } else { 2 }))?["displayName"]).into())
             }
             Tracker::Clickup => Ok(text(&clickup_get("/user", &clickup_token()?)?["user"]["username"]).into()),
+            Tracker::Trello => Ok(text(&trello_get("/members/me?fields=username", &trello_authorization()?)?["username"]).into()),
         }
     }
 }
@@ -531,6 +597,19 @@ pub fn board(tasks: Vec<Task>) -> Vec<(String, Vec<Task>)> {
 #[cfg(test)]
 mod curl_tests {
     use super::*;
+
+    #[test]
+    fn trello_lists_become_columns_in_board_order() {
+        let boards = serde_json::json!([{ "name": "App", "lists": [{ "id": "a", "name": "To Do" }, { "id": "b", "name": "Doing" }, { "id": "c", "name": "Selesai" }] }]);
+        let card = |name: &str, list: &str, ticked: bool| serde_json::json!({ "name": name, "idList": list, "dueComplete": ticked, "dateLastActivity": "2026-12-01T00:00:00.000Z" });
+        let cards = serde_json::json!([card("shipped", "c", false), card("new", "a", false), card("now", "b", false), card("ticked", "b", true), card("closed board", "z", false)]);
+        let tasks = trello_board(&boards, &cards);
+        let done: Vec<_> = tasks.iter().filter(|t| t.finished()).map(|t| t.name.as_str()).collect();
+        assert_eq!(done, ["shipped", "ticked"]);
+        assert!(tasks.iter().filter(|t| t.finished()).all(|t| t.done.is_some()));
+        let columns: Vec<String> = board(tasks.into_iter().filter(|t| !t.finished()).collect()).into_iter().map(|c| c.0).collect();
+        assert_eq!(columns, ["TO DO", "DOING"]);
+    }
 
     #[test]
     fn ignores_a_personal_curlrc() {

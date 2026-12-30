@@ -10,7 +10,7 @@ and place names belong to their respective rights holders (the Tolkien Estate an
 Middle-earth Enterprises), who have not endorsed it. The MIT license below covers the
 code and artwork of its authors only, not those names or characters.
 
-menu.exe is built with these Rust crates; their license texts are in
+hme-tui.exe is built with these Rust crates; their license texts are in
 THIRD-PARTY-LICENSES.txt:
 
   equivalent, hashbrown, indexmap, itoa, regex-lite, serde, serde_core,

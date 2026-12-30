@@ -92,7 +92,7 @@ fn write_review(note: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// `menu eye <note>`: reviews the session named in that note.
+/// `hme-tui eye <note>`: reviews the session named in that note.
 pub fn review(note: &Path) {
     if let Err(error) = write_review(note) {
         notes::fail(note, &error);

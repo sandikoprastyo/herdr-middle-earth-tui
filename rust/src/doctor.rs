@@ -1,10 +1,10 @@
-//! `menu doctor`: looks at everything the menu leans on and says how to fix what is off. It only
+//! `hme-tui doctor`: looks at everything the menu leans on and says how to fix what is off. It only
 //! reads: nothing is written or started but version and sign-in checks, and no output of theirs,
 //! no token and no .env line is ever printed.
 use crate::brain::Brain;
 use crate::herdr::{self, list, text};
 use crate::install::{self, Paths};
-use crate::{data, font, proc};
+use crate::{data, font, proc, wizard};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -204,6 +204,29 @@ fn tools(report: &mut Report, dirs: &[PathBuf]) {
             Some((what, fix)) => report.note(what, fix),
         }
     }
+    // opencode has no sign-in check the menu relies on: it is only looked for.
+    if find("opencode", dirs).is_some() {
+        report.ok(t!("doctor.agentThere", name = "opencode"));
+    }
+    if !wizard::AGENTS.iter().any(|a| find(a.name, dirs).is_some()) {
+        report.bad(t!("doctor.noAgent"), t!("doctor.fixTool"));
+    }
+}
+
+/// Each agent on `PATH` needs Herdr's integration (see `herdr::INTEGRATIONS`). Nothing is said
+/// about an agent that is not installed.
+fn integrations(report: &mut Report, dirs: &[PathBuf]) {
+    let Some(status) = run("herdr", &["integration", "status"]).filter(|o| o.ok).map(|o| o.stdout) else { return };
+    for (program, name) in herdr::INTEGRATIONS {
+        if find(program, dirs).is_none() {
+            continue;
+        }
+        match herdr::integration_state(&status, name) {
+            Some(state) if herdr::integration_current(state) => report.ok(t!("doctor.integration", name = program)),
+            Some(_) => report.bad(t!("doctor.noIntegration", name = program), format!("herdr integration install {name}")),
+            None => {}
+        }
+    }
 }
 
 fn setup(report: &mut Report, paths: &Paths) {
@@ -230,14 +253,14 @@ fn setup(report: &mut Report, paths: &Paths) {
 
     let app = paths.app();
     let linked = run("herdr", &["plugin", "list"]).is_some_and(|o| o.stdout.lines().any(|l| l.contains("middle-earth (") && l.contains(" enabled ")));
-    if app.join("menu.exe").exists() && app.join("herdr-plugin.toml").exists() && linked {
+    if app.join(install::EXE).exists() && app.join("herdr-plugin.toml").exists() && linked {
         report.ok(t!("doctor.plugin"));
     } else {
         report.bad(t!("doctor.noPlugin"), reinstall);
     }
 
     let config = std::fs::read_to_string(&paths.config).unwrap_or_default();
-    if !config.contains(r"middle-earth\app\menu.exe") {
+    if !config.contains(&format!(r"middle-earth\app\{}", install::EXE)) {
         report.bad(t!("doctor.noConfig", file = paths.config.display()), reinstall);
     } else if !run("herdr", &["config", "check"]).is_some_and(|o| o.ok) {
         report.bad(t!("doctor.badConfig", file = paths.config.display()), "herdr config check");
@@ -285,7 +308,7 @@ fn hooks(report: &mut Report, dirs: &[PathBuf]) {
     }
 }
 
-/// `menu doctor`: false when something needs fixing.
+/// `hme-tui doctor`: false when something needs fixing.
 pub fn check() -> bool {
     let mut report = Report::default();
     let dirs = search_dirs();
@@ -296,6 +319,7 @@ pub fn check() -> bool {
     }
     installed(&mut report, "git", GIT_LEAST, "winget install --id Git.Git -e");
     tools(&mut report, &dirs);
+    integrations(&mut report, &dirs);
     match Paths::from_env() {
         Ok(paths) => setup(&mut report, &paths),
         Err(error) => report.bad(error, t!("doctor.fixInstall")),

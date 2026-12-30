@@ -1,4 +1,4 @@
-//! `menu tasks`: the open tracker tasks, one JSON object a line, for the /task command in extras/.
+//! `hme-tui tasks`: the open tracker tasks, one JSON object a line, for the /task command in extras/.
 use crate::sources::{self, Task};
 use serde_json::json;
 

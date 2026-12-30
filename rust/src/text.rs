@@ -14,6 +14,11 @@ pub fn language() -> usize {
     LANGUAGE.load(Ordering::Relaxed)
 }
 
+/// For a choice not yet saved: the installer words its next screen in it.
+pub fn set(language: usize) {
+    LANGUAGE.store(language.min(1), Ordering::Relaxed);
+}
+
 /// Reads the chosen language again; true when it changed.
 pub fn reload() -> bool {
     let next = usize::from(data::indonesian());

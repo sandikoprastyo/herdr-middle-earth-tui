@@ -1,8 +1,8 @@
 # Middle-earth for the Herdr TUI
 
-A Lord of the Rings theme for the terminal version of [Herdr](https://herdr.dev), plus a clickable menu on the right side. It is one small program, `menu.exe`, written in Rust.
+A Lord of the Rings theme for the terminal version of [Herdr](https://herdr.dev/tui), plus a clickable menu on the right side. It is one small program, `hme-tui.exe`, written in Rust.
 
-Inspired by [herdr-middle-earth](https://github.com/joaovitorwoliveira/herdr-middle-earth) by joaovitorwoliveira, a layout for the Herdr **desktop** app. This project brings the idea to the **TUI** and reuses some of its artwork, sounds and code under the MIT license (see [NOTICE](NOTICE)). It is not affiliated with Herdr or with the original project.
+Inspired by herdr-middle-earth by joaovitorwoliveira. This project is built only for the Herdr **TUI** and reuses some of that project's artwork, sounds and code under the MIT license (see [NOTICE](NOTICE) and [Credits](#credits-and-disclaimer)). It is not affiliated with Herdr or with the original project.
 
 The menu speaks **English** (the default) or **Indonesian**: click **⚙ Settings** and pick one under **Language / Bahasa**. It applies at once, to the menu, the sidebar status, the wiki, and the language Gandalf, the daily update and reviews answer in. Character and place names are not translated.
 
@@ -34,7 +34,7 @@ The **Changes** menu. Screenshots use sample projects.
 |---|---|
 | Inbox | Brainstorming notes that Gandalf answers (through `omp`, `claude` or `agy`, your choice) |
 | PR, Issue | From GitHub (`gh`) or GitLab (`glab`) |
-| Kanban | Jira or ClickUp |
+| Kanban | Jira, ClickUp or Trello |
 | Summary | What needs your attention, plus **Write daily** to write your standup |
 | Files | PDF, Word, Excel and images for Gandalf to read |
 | Changes | Local changes across your repos, with diffs and review |
@@ -61,48 +61,139 @@ Some features need a particular harness:
 | Feature | Needs |
 |---|---|
 | Inbox, Files, Write daily, review in Changes, Second pair of eyes | `omp` (the default), `claude` or `agy`, signed in: pick one under **Settings → Gandalf brain**. The menu runs it for you, whichever agent you work in |
-| `/fellowship` ([extras/](extras/)) | `omp` |
-| `/gandalf`, `/task` ([extras/](extras/)) | `omp` or `claude` |
+| `/fellowship` | `omp` |
+| `/gandalf`, `/task` | `omp` or `claude` |
 
-For agent status to be detected, install Herdr's integration for the agent you use, for example `herdr integration install claude`.
+The installer adds these commands; see [extras/](extras/) for what each one does.
+
+Herdr needs an integration for each agent to know which session it is in: without one a hero's name does not survive a Herdr restart, and the board cannot show the task and last report. For `omp` and `opencode` the integration also reports the status; without it Herdr can show them idle while they work. The installer offers to install it for `omp`, `claude`, `agy` and `opencode` on your `PATH`, and `hme-tui doctor` marks one that is missing or old. To do it yourself: `herdr integration install omp` (or `claude`, `opencode`, `antigravity-cli` for `agy`). Restart an agent that was already running.
 
 ## Requirements
 
+This theme and menu are for the **Herdr TUI**, the version of Herdr that runs in a terminal.
+
+Required:
+
 - Windows 10/11 and Windows Terminal
-- [Herdr](https://herdr.dev) 0.9.3+ and git
-- Optional, depending on the menus you use:
-  - `omp`, `claude` or `agy`, signed in, for Gandalf (see the table above)
-  - `gh` (`gh auth login`) or `glab` (`glab auth login`)
-  - a Jira or ClickUp token
-  - `claude`, for the usage figures at the top right
+- The [Herdr](https://herdr.dev/tui) TUI 0.9.3 or newer (tested with 0.9.5)
+- git 2.38 or newer (tested with 2.51)
+- At least one agent CLI: `omp`, `claude`, `agy` or `opencode`
+- `gh` (GitHub) or `glab` (GitLab)
+- Rust 1.88 or newer, installed with [rustup](https://rustup.rs), only if you build from source
+
+The installer offers to install everything above that is missing, except Rust.
+
+Depending on the menus you use:
+
+- `omp`, `claude` or `agy`, signed in, for Gandalf (see the table above); `opencode` cannot be Gandalf's brain
+- `gh auth login` or `glab auth login`
+- a Jira, ClickUp or Trello token
+- `claude`, for the usage figures at the top right
 
 ## Install
 
-**From a release:** download `menu.exe`, open PowerShell in the folder it is in, and run:
+### Step 1: Get the program and install it
+
+Choose **one** of the two options.
+
+**Option A: from a release**
+
+1. Download `hme-tui.exe` from the [latest release](https://github.com/sandikoprastyo/herdr-middle-earth-tui/releases/latest).
+2. Open PowerShell in the folder you downloaded it to.
+3. Run:
 
 ```powershell
-Unblock-File .\menu.exe
-.\menu.exe install
+Unblock-File .\hme-tui.exe
+.\hme-tui.exe install
 ```
 
-Opening `menu.exe` without a command (a double click) asks whether to install. Afterwards, open Windows Terminal, click `˅` beside the tabs and choose **Herdr Middle-earth**.
+You can also double-click `hme-tui.exe`: opened without a command, it shows a menu to install, or to copy a prompt for your agent CLI.
 
-The installer then asks, one by one, about any of `omp`, `claude`, `agy`, `gh` and `glab` that is missing; programs already on `PATH` are skipped. It uses the vendor's install script, or `winget` for `gh` and `glab`, and runs nothing unless you answer `y`. Sign in to each before using it.
+The program is not code-signed. `hme-tui.exe.sha256` beside it in the release holds its checksum.
 
-The program is not code-signed. `menu.exe.sha256` beside it in the release holds its checksum.
+**Option B: from source**
 
-**From source** (needs [Rust](https://rustup.rs) 1.88+):
+1. Check that `cargo --version` shows 1.88 or newer.
+2. Run:
 
 ```powershell
 git clone https://github.com/sandikoprastyo/herdr-middle-earth-tui.git
 cd herdr-middle-earth-tui
 cargo build --release --manifest-path rust\Cargo.toml
-.\rust\target\release\menu.exe install
+.\rust\target\release\hme-tui.exe install
 ```
 
-The installer copies the program to `%APPDATA%\herdr\middle-earth\app`, adds the theme to Herdr's `config.toml`, installs the icon font for your user only, adds that font as a fallback in Windows Terminal, and links the menu into Herdr. Restart Windows Terminal afterwards.
+### Step 2: Answer the four questions
+
+Move with the arrows, tick or untick with Space, confirm with Enter, go back a step with ← or Backspace, cancel with `q`. Unticking a program only leaves it out; nothing is uninstalled.
+
+1. **Language:** English or Bahasa Indonesia.
+2. **Agent CLI:** `omp`, `claude`, `agy` and `opencode`. At least one is required.
+3. **Git host:** GitHub (`gh`) or GitLab (`glab`).
+4. **Kanban:** Jira, ClickUp or Trello.
+
+It then lists what you chose and every command it will run, and installs only after you confirm. Missing programs, Herdr and git included, are installed with the vendor's install script or `winget`. If Herdr, git, the git host's program or every chosen agent is still missing, the menu is not installed. Sign in to each program before using it.
+
+Last, it asks `[y/N]` about the Herdr integration of each agent you ticked that is on `PATH` without a current one. An agent you have just installed may have to be run once first: run `hme-tui install` again, or follow the fix `hme-tui doctor` prints.
+
+#### Or let your agent CLI do it
+
+Without a console there are no menus, so the choices are flags:
+
+```powershell
+.\hme-tui.exe install --agent claude,omp --git github --kanban trello --yes
+```
+
+`--yes` installs what is missing without asking, accepts winget's agreements and adds the Herdr integrations. Without it, the installer lists the commands to run and installs nothing while something is missing.
+
+### Step 3: Add the `hme-tui` shortcut
+
+The program is installed in `%APPDATA%\herdr\middle-earth\app`, which is a long path to type. Run this once in PowerShell to call it as `hme-tui` (short for herdr-middle-earth-tui):
+
+```powershell
+if (!(Test-Path $PROFILE)) { New-Item -ItemType File -Path $PROFILE -Force | Out-Null }
+Add-Content $PROFILE ''
+Add-Content $PROFILE 'function hme-tui { & "$env:APPDATA\herdr\middle-earth\app\hme-tui.exe" @args }'
+. $PROFILE
+```
+
+If PowerShell says that running scripts is disabled, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, then `. $PROFILE` again. The shortcut works in PowerShell only, not in Command Prompt.
+
+Check that everything is in order:
+
+```powershell
+hme-tui doctor
+```
+
+### Step 4: Open the Herdr TUI
+
+1. Close Windows Terminal and open it again.
+2. Click `˅` beside the tabs and choose **Herdr Middle-earth**.
+3. Continue with [First-time setup](#first-time-setup).
+
+### Troubleshooting
+
+Run the doctor to check your setup (`hme-tui` is the shortcut from [Step 3](#step-3-add-the-hme-tui-shortcut)):
+
+```powershell
+hme-tui doctor
+```
+
+![Terminal output of hme-tui.exe doctor: most checks show [ok], agy (not signed in) and glab (not installed) show [--] notes, and the last line says "Nothing to fix."](docs/doctor.png)
+
+- `[ok]` means the check passed.
+- `[--]` is a note, not an error. For example, a `[--]` line for an optional tool you do not use, such as `glab`, is fine to leave as it is.
+- `[!!]` needs fixing; follow the fix printed below it. The tools chosen in Settings (Gandalf brain, and `gh` or `glab` for PR & Issue) are not optional, so they show `[!!]` when missing or signed out.
+
+The doctor exits with code 1 only when something needs fixing.
+
+### What the installer changes
+
+The installer copies the program to `%APPDATA%\herdr\middle-earth\app`, adds the theme to Herdr's `config.toml`, installs the icon font for your user only, adds that font as a fallback in Windows Terminal, and links the menu into Herdr. It also adds `/gandalf` and `/task` to `~\.claude\commands` and `~\.omp\agent\commands`, and `/fellowship` to `~\.omp\agent\extensions`. Restart Windows Terminal and any running agent afterwards.
 
 It is safe to run again, and that is also how you update. Your notes, settings and tokens are never overwritten. In `config.toml` the `theme` and `ui` tables are replaced; your keys, terminal and other settings stay. A file of yours is copied to `*.bak-*` before it changes.
+
+Upgrading from 1.1.x: the program is now `hme-tui.exe` instead of `menu.exe`. Install the new one as above; it removes the old file. Then update your own shortcuts and your Claude status line if they still name `menu.exe`.
 
 Coming from the earlier TypeScript version: just run the installer. It removes the old program files and keeps your data; Node is no longer needed.
 
@@ -136,7 +227,7 @@ These are Herdr's default keys. Start an agent in the new pane: it gets its own 
 Open the menu with **Ctrl+Alt+M** (or `Ctrl+B` then `M`) and click **⚙ Settings**:
 
 1. **PR & Issue:** pick `gh` or `glab`. The connection is checked before it is saved.
-2. **Kanban:** Jira, ClickUp, or none. Jira Cloud needs a URL, email and API token. Jira Server/Data Center needs only a URL and a personal access token.
+2. **Kanban:** Jira, ClickUp, Trello, or none. Jira Cloud needs a URL, email and API token. Jira Server/Data Center needs only a URL and a personal access token. Trello needs an API key and a token from <https://trello.com/power-ups/admin>; a card's list is its status, and it counts as done when its due date is ticked or the list is named Done, Selesai or Complete.
 3. **Project folder:** the folder that holds your git repos.
 4. Optional: ticket prefix, notes folder, VPN script, editor.
 
@@ -145,6 +236,8 @@ Tokens go in `%APPDATA%\herdr\middle-earth\.env` (the **Open token file** button
 ```
 CLICKUP_API_KEY=pk_...
 JIRA_API_TOKEN=...
+TRELLO_API_KEY=...
+TRELLO_TOKEN=...
 ```
 
 ## Data and privacy
@@ -158,22 +251,24 @@ JIRA_API_TOKEN=...
 ## Doctor
 
 ```powershell
-& "$env:APPDATA\herdr\middle-earth\app\menu.exe" doctor
+hme-tui doctor
 ```
 
-Checks Herdr, git, `omp`, `claude`, `agy`, `gh` and `glab` (installed and signed in), the icon font, the Windows Terminal profile, the plugin, the configs, whether the VPN script exists, and `claude` hooks whose program is not on `PATH`, and says how to fix each finding. It only reads: the VPN script is never run and no token or `.env` value is printed. It exits with code 1 when something needs fixing.
+Checks Herdr, git, `omp`, `claude`, `agy`, `gh` and `glab` (installed and signed in), the Herdr integration of each of `omp`, `claude`, `agy` and `opencode` on `PATH`, the icon font, the Windows Terminal profile, the plugin, the configs, whether the VPN script exists, and `claude` hooks whose program is not on `PATH`, and says how to fix each finding. It only reads: the VPN script is never run and no token or `.env` value is printed. It exits with code 1 when something needs fixing.
 
 ## Uninstall
 
 ```powershell
-& "$env:APPDATA\herdr\middle-earth\app\menu.exe" uninstall
+hme-tui uninstall
 ```
 
-This unlinks the menu, removes the theme from `config.toml`, the font, the Windows Terminal profile and the program. Your notes, settings, tokens and songs stay in `%APPDATA%\herdr\middle-earth`; delete that folder to remove them too. The `*.bak-*` files beside `config.toml` hold your earlier theme. A running program cannot delete itself, so one copy is left in `%TEMP%`.
+This unlinks the menu, removes the theme from `config.toml`, the font, the Windows Terminal profile, the slash commands you have not changed and the program. Your notes, settings, tokens and songs stay in `%APPDATA%\herdr\middle-earth`; delete that folder to remove them too. The `*.bak-*` files beside `config.toml` hold your earlier theme. A running program cannot delete itself, so one copy is left in `%TEMP%`.
+
+Then delete the `function hme-tui` line from your PowerShell profile (`notepad $PROFILE`).
 
 ## Development
 
-The program is in `rust/`. The texts people see, the wiki, the sprites and two PowerShell helpers are in `rust/data/`; the theme, backdrop and sounds are in `assets/`. All of it is built into `menu.exe`.
+The program is in `rust/`. The texts people see, the wiki, the sprites and two PowerShell helpers are in `rust/data/`; the theme, backdrop and sounds are in `assets/`. All of it is built into `hme-tui.exe`.
 
 ```powershell
 cd rust
@@ -181,9 +276,9 @@ cargo test
 cargo build --release
 ```
 
-Text goes in `rust/data/text.json`, one key with both languages; a missing key or language fails the build. To try the installer without touching your own setup, point `APPDATA` and `LOCALAPPDATA` at empty folders and run `menu install --no-herdr --no-font` (`--no-font` leaves the registry alone).
+Text goes in `rust/data/text.json`, one key with both languages; a missing key or language fails the build. To try the installer without touching your own setup, point `APPDATA`, `LOCALAPPDATA` and `USERPROFILE` at empty folders and run `hme-tui install --no-herdr --no-font` (`--no-font` leaves the registry alone).
 
-A pushed tag such as `v1.0.0` makes GitHub Actions build `menu.exe` and publish it as a release.
+A pushed tag such as `v1.0.0` makes GitHub Actions build `hme-tui.exe` and publish it as a release.
 
 ## Credits and disclaimer
 

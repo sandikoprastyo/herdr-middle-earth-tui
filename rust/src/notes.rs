@@ -199,7 +199,7 @@ pub fn job_of(file: &Path) -> &'static str {
     JOBS.into_iter().find(|job| *job == saved).unwrap_or("gandalf")
 }
 
-/// Starts `menu <job> <note>` in the background; it ends by calling reply() or fail().
+/// Starts `hme-tui <job> <note>` in the background; it ends by calling reply() or fail().
 pub fn ask(file: &Path, job: &str) {
     let _ = std::fs::remove_file(beside(file, ".err"));
     let _ = std::fs::write(beside(file, ".job"), job);
@@ -231,7 +231,7 @@ pub fn reply(file: &Path, system: &str, prompt: &str, attachments: &[PathBuf]) {
     }
 }
 
-/// `menu gandalf <note>`: answers the note's last turn.
+/// `hme-tui gandalf <note>`: answers the note's last turn.
 pub fn answer(file: &Path) {
     let note = match parse(file) {
         Ok(note) => note,

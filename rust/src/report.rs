@@ -161,7 +161,7 @@ fn claim(dir: &Path, pane: &str, turn: u64) -> bool {
     std::fs::create_dir_all(dir).is_ok() && std::fs::File::create_new(dir.join(format!("{pane}-{turn}"))).is_ok()
 }
 
-/// `menu report <json>`, started by the status line: `agent` as Herdr lists it, `who`, and
+/// `hme-tui report <json>`, started by the status line: `agent` as Herdr lists it, `who`, and
 /// `began`, when it started working.
 pub fn run(job: &str) -> Result<(), String> {
     let job: Value = serde_json::from_str(job).map_err(|e| format!("report: {e}"))?;

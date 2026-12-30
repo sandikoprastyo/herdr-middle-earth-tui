@@ -124,7 +124,7 @@ fn quit() -> ! {
     std::process::exit(0);
 }
 
-/// `menu wiki <key> [rare]`, or HME_WIKI=<key> and HME_RARE=1.
+/// `hme-tui wiki <key> [rare]`, or HME_WIKI=<key> and HME_RARE=1.
 pub fn run(key: Option<String>, rare: bool) {
     let key = key.or_else(|| std::env::var("HME_WIKI").ok()).unwrap_or_default();
     let rare = rare || std::env::var("HME_RARE").is_ok_and(|v| v == "1");

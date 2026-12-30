@@ -238,7 +238,7 @@ fn write_review(note: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// `menu review <note>`: reviews the repo named in that note.
+/// `hme-tui review <note>`: reviews the repo named in that note.
 pub fn review(note: &Path) {
     if let Err(error) = write_review(note) {
         notes::fail(note, &error);
@@ -463,7 +463,7 @@ fn daily_format() -> String {
     std::fs::read_to_string(skill).unwrap_or_else(|_| t!("prompt.daily").into())
 }
 
-/// `menu daily <note>`: writes the daily update as Gandalf's reply in that note.
+/// `hme-tui daily <note>`: writes the daily update as Gandalf's reply in that note.
 pub fn daily(note: &Path) {
     // The rules come last, so the chosen language holds whatever the skill is written in.
     let system = format!("{}\n\n{}\n\n{}", daily_format(), t!("prompt.dailyRules"), t!("prompt.ownWork"));

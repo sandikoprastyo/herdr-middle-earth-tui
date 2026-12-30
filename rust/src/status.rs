@@ -1,4 +1,4 @@
-//! `menu status`: Herdr runs it every few seconds. It casts a hero on each agent, reports the
+//! `hme-tui status`: Herdr runs it every few seconds. It casts a hero on each agent, reports the
 //! sidebar tokens and prints the status line. What it remembers is in state.json and usage.json.
 use crate::data::{self, Entry};
 use crate::eye;
@@ -353,7 +353,7 @@ fn refresh_in_background() {
         .spawn();
 }
 
-/// `menu status --usage`: asks `claude` how much of the plan is used.
+/// `hme-tui status --usage`: asks `claude` how much of the plan is used.
 pub fn refresh_usage() -> Result<(), String> {
     let out_file = data::dir().join("usage.out");
     let file = std::fs::File::create(&out_file).map_err(|e| e.to_string())?;
@@ -397,7 +397,7 @@ fn claude_status(input: &str) -> Result<String, String> {
     Ok(format!("{model} · ctx {}%", input["context_window"]["used_percentage"].as_f64().unwrap_or(0.0).round()))
 }
 
-/// `menu claude-status`
+/// `hme-tui claude-status`
 pub fn claude_line() -> Result<(), String> {
     let input = std::io::read_to_string(std::io::stdin()).map_err(|e| e.to_string())?;
     println!("{}", claude_status(&input)?);

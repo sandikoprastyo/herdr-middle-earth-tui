@@ -173,7 +173,7 @@ impl Ui {
             out.push(gap());
         }
 
-        let boards: [(&str, &str); 3] = [("jira", "Jira"), ("clickup", "ClickUp"), ("none", t!("settings.none"))];
+        let boards: [(&str, &str); 4] = [("jira", "Jira"), ("clickup", "ClickUp"), ("trello", "Trello"), ("none", t!("settings.none"))];
         section(&mut out, "KANBAN", chosen(&boards, &now.kanban));
         options(&mut out, &boards, &now.kanban, Ui::choose_kanban);
         if now.kanban == "jira" || (!now.jira_url.is_empty() && now.kanban != "none") {

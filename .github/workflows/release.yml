@@ -1,4 +1,4 @@
-# Builds menu.exe. A pushed tag such as v1.0.0 also publishes it as a GitHub release.
+# Builds hme-tui.exe. A pushed tag such as v1.0.0 also publishes it as a GitHub release.
 name: release
 
 on:
@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 jobs:
-  menu:
+  hme-tui:
     runs-on: windows-latest
     defaults:
       run:
@@ -32,18 +32,18 @@ jobs:
 
       - name: Checksum
         run: |
-          $hash = (Get-FileHash target/release/menu.exe -Algorithm SHA256).Hash.ToLower()
-          "$hash  menu.exe" | Set-Content target/release/menu.exe.sha256
+          $hash = (Get-FileHash target/release/hme-tui.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  hme-tui.exe" | Set-Content target/release/hme-tui.exe.sha256
 
       - uses: actions/upload-artifact@v4
         with:
-          name: menu
+          name: hme-tui
           path: |
-            rust/target/release/menu.exe
-            rust/target/release/menu.exe.sha256
+            rust/target/release/hme-tui.exe
+            rust/target/release/hme-tui.exe.sha256
 
       - name: Release
         if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:GITHUB_REF_NAME target/release/menu.exe target/release/menu.exe.sha256 ../NOTICE ../THIRD-PARTY-LICENSES.txt --verify-tag --generate-notes
+        run: gh release create $env:GITHUB_REF_NAME target/release/hme-tui.exe target/release/hme-tui.exe.sha256 ../NOTICE ../THIRD-PARTY-LICENSES.txt --verify-tag --generate-notes

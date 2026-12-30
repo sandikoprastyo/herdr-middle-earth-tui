@@ -1,6 +1,6 @@
-Licences of the Rust crates built into menu.exe.
+Licences of the Rust crates built into hme-tui.exe.
 Where a crate offers a choice, it is used under the MIT licence.
-menu.exe also contains the Rust standard library (MIT OR Apache-2.0, https://github.com/rust-lang/rust).
+hme-tui.exe also contains the Rust standard library (MIT OR Apache-2.0, https://github.com/rust-lang/rust).
 
 ==============================================================================
 equivalent 1.0.3 (Apache-2.0 OR MIT)
