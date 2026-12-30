@@ -98,3 +98,31 @@ pub fn review(note: &Path) {
         notes::fail(note, &error);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leaves_secret_files_out_of_the_second_look() {
+        let dir = std::env::temp_dir().join(format!("hme-eye-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&dir).args(args).output().unwrap().status.success());
+        git(&["init", "-q"]);
+        git(&["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "s", "--allow-empty"]);
+        // Put together here so this file holds nothing shaped like a real token.
+        let token = format!("ghp_{}", "A1".repeat(18));
+        let files = [("plain.txt", "hello-plain".to_string()), ("notes.txt", format!("key {token}")), (".npmrc", "registry-secret".to_string())];
+        let mut session = Session { asked: 1000, ..Default::default() };
+        for (name, body) in &files {
+            std::fs::write(dir.join(name), body).unwrap();
+            session.edits.insert(dir.join(name), 2000);
+        }
+        let text = changes(&session).unwrap();
+        assert!(text.contains("hello-plain"), "{text}");
+        assert!(!text.contains(&token) && !text.contains("registry-secret"), "{text}");
+        assert!(text.contains(".npmrc, notes.txt") || text.contains("notes.txt, .npmrc"), "{text}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
