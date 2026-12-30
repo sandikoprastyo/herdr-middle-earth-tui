@@ -157,7 +157,11 @@ impl Ui {
 
         let brain = Brain::named(&now.brain).name();
         section(&mut out, t!("set.brain"), brain);
-        options(&mut out, &[("omp", "omp"), ("claude", "claude")], brain, Ui::choose_brain);
+        options(&mut out, &[("omp", "omp"), ("claude", "claude"), ("agy", "agy")], brain, Ui::choose_brain);
+        if brain == "agy" {
+            // Above the gap the options end with.
+            out.splice(out.len() - 1..out.len() - 1, wrapped(t!("set.brainAgy"), width, WARN));
+        }
 
         let forges: [(&str, &str); 3] = [("gh", "GitHub (gh)"), ("glab", "GitLab (glab)"), ("none", t!("settings.none"))];
         section(&mut out, "PR & ISSUE", chosen(&forges, &now.forge));

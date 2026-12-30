@@ -1,7 +1,8 @@
-//! Gandalf's brain: the CLI that answers a note. Either one only reads the text it is sent: no
-//! tools, no MCP, and no file it opens by itself.
+//! Gandalf's brain: the CLI that answers a note. None of them opens a file, runs a command or uses
+//! MCP by itself. omp and claude run with no tools at all. agy cannot switch its tools off, only
+//! deny them: it can still search the web and start subagents.
 //!
-//! Both CLIs read a file named as `@path` in their input, even with every tool off. So no
+//! omp and claude read a file named as `@path` in their input, even with every tool off. So no
 //! attachment is handed over as a file, every `@` in the text is broken apart, and claude also
 //! has that expansion switched off.
 use crate::herdr::{list, text};
@@ -15,20 +16,26 @@ use std::time::Duration;
 const TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const CHECK: Duration = Duration::from_secs(60);
 const MAX_TEXT: usize = 400_000;
-/// A zero-width space: `@name` with it in between is not a file to either CLI.
+/// A zero-width space: `@name` with it in between is not a file to these CLIs.
 const BREAK: &str = "@\u{200b}";
 
 #[derive(Clone, Copy)]
 pub enum Brain {
     Omp,
     Claude,
+    Agy,
 }
+
+/// Every permission agy asks for, denied for this run only; `command` covers its unsandboxed ones
+/// too. Deny rules also hold for its subagents. A hook would not do: a failing one lets the call
+/// through.
+const AGY_SETTINGS: &str = r#"{"permissions":{"deny":["read_file(*)","write_file(*)","command(*)","read_url(*)","execute_url(*)","mcp(*)"]}}"#;
 
 /// What an attached file is to a model.
 enum Attached {
     /// Read here and sent as text.
     Text(String),
-    /// A picture, by its media type: it holds no text either CLI would follow.
+    /// A picture, by its media type: it holds no text a CLI would follow.
     Image(&'static str),
     Pdf,
     Office,
@@ -130,6 +137,27 @@ fn claude_command(system: &Path) -> Command {
     command
 }
 
+/// `-p=` is print mode with the prompt on stdin. There is no flag for a system prompt or for no
+/// tools; never add `--dangerously-skip-permissions`, which would lift the deny rules.
+fn agy_command() -> Command {
+    let mut command = program("agy");
+    command.args(["-p=", "--input-format", "stream-json", "--output-format", "stream-json"]);
+    command.args(["--sandbox", "--no-server", "--disable-slash-commands", "--settings", AGY_SETTINGS]);
+    command
+}
+
+fn agy_message(system: &str, prompt: &str) -> String {
+    format!("{}\n", json!({ "event": "user", "message": { "content": format!("{system}\n\n{prompt}") } }))
+}
+
+/// The answer in agy's "result" line, or why there is none.
+fn agy_reply(stdout: &str) -> Result<String, String> {
+    let line = stdout.lines().rev().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|v| v["event"] == "result");
+    let Some(line) = line else { return Err(String::new()) };
+    let result = &line["result"];
+    if result["status"] == "SUCCESS" { Ok(text(&result["response"]).to_string()) } else { Err(text(&result["error"]).to_string()) }
+}
+
 /// The one line claude reads: a message with the text, then pictures and PDFs as their own blocks.
 fn claude_message(prompt: String, files: Vec<Value>) -> String {
     let mut content = vec![json!({ "type": "text", "text": prompt })];
@@ -147,7 +175,11 @@ fn claude_reply(stdout: &str) -> Result<String, String> {
 
 impl Brain {
     pub fn named(choice: &str) -> Brain {
-        if choice == "claude" { Brain::Claude } else { Brain::Omp }
+        match choice {
+            "claude" => Brain::Claude,
+            "agy" => Brain::Agy,
+            _ => Brain::Omp,
+        }
     }
 
     pub fn chosen() -> Brain {
@@ -158,6 +190,7 @@ impl Brain {
         match self {
             Brain::Omp => "omp",
             Brain::Claude => "claude",
+            Brain::Agy => "agy",
         }
     }
 
@@ -166,6 +199,7 @@ impl Brain {
         let args: &[&str] = match self {
             Brain::Omp => &["models", "--json"],
             Brain::Claude => &["auth", "status"],
+            Brain::Agy => &["models"],
         };
         let out = run(program(self.name()).args(args), "", CHECK)?;
         let reply: Value = serde_json::from_str(&out.stdout).unwrap_or(Value::Null);
@@ -179,11 +213,15 @@ impl Brain {
             }
             Brain::Claude if reply["loggedIn"].as_bool() == Some(true) => text(reply["email"].as_str().map_or(&reply["authMethod"], |_| &reply["email"])).to_string(),
             Brain::Claude => String::new(),
+            // It lists models only when signed in, and names no account.
+            Brain::Agy if out.ok => "Google".into(),
+            Brain::Agy => String::new(),
         };
         if who.is_empty() {
             let hint = match self {
                 Brain::Omp => "omp → /login",
                 Brain::Claude => "claude auth login",
+                Brain::Agy => "agy",
             };
             return Err(t!("error.login", hint = hint).into());
         }
@@ -202,11 +240,18 @@ impl Brain {
                 (Brain::Omp, Attached::Image(_)) => images.push(file),
                 (Brain::Claude, Attached::Image(media)) => blocks.push(("image", media, file)),
                 (Brain::Claude, Attached::Pdf) => blocks.push(("document", "application/pdf", file)),
+                (Brain::Agy, Attached::Image(_)) => return Err(t!("brain.noImage", file = file.display())),
                 (_, Attached::Pdf | Attached::Office) => prompt += &block(file, &extract(file)?),
             }
         }
         let prompt = prompt.replace('@', BREAK);
         let system_file = cwd.join(format!(".system-{}.md", std::process::id()));
+        // agy takes its folder as the workspace, so it gets an empty one of its own.
+        let empty = matches!(self, Brain::Agy).then(|| std::env::temp_dir().join(format!("hme-agy-{}", std::process::id())));
+        if let Some(dir) = &empty {
+            let _ = std::fs::remove_dir_all(dir);
+            std::fs::create_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
         let (mut command, input) = match self {
             Brain::Omp => (omp_command(system, &images), prompt),
             Brain::Claude => {
@@ -218,14 +263,19 @@ impl Brain {
                 std::fs::write(&system_file, system).map_err(|e| format!("{}: {e}", system_file.display()))?;
                 (claude_command(&system_file), claude_message(prompt, files))
             }
+            Brain::Agy => (agy_command(), agy_message(system, &prompt)),
         };
-        let out = run(command.current_dir(cwd), &input, TIMEOUT);
+        let out = run(command.current_dir(empty.as_deref().unwrap_or(cwd)), &input, TIMEOUT);
         let _ = std::fs::remove_file(&system_file);
+        if let Some(dir) = &empty {
+            let _ = std::fs::remove_dir_all(dir);
+        }
         let out = out?;
         let reply = match self {
             Brain::Omp if out.ok => Ok(out.stdout.clone()),
             Brain::Omp => Err(String::new()),
             Brain::Claude => claude_reply(&out.stdout),
+            Brain::Agy => agy_reply(&out.stdout),
         };
         match reply {
             Ok(said) if !said.trim().is_empty() => Ok(said.trim().replace(BREAK, "@")),
@@ -260,12 +310,40 @@ mod tests {
     }
 
     #[test]
+    fn agy_is_denied_everything_it_asks_permission_for() {
+        let flags = args(&agy_command());
+        let settings: Value = serde_json::from_str(&flags[flags.iter().position(|a| a == "--settings").unwrap() + 1]).unwrap();
+        for tool in ["read_file", "write_file", "command", "read_url", "execute_url", "mcp"] {
+            assert!(list(&settings["permissions"]["deny"]).iter().any(|r| r == &format!("{tool}(*)")), "{tool}");
+        }
+        assert!(["--sandbox", "--no-server"].iter().all(|f| flags.iter().any(|a| a == f)));
+        assert!(!flags.iter().any(|a| a == "--dangerously-skip-permissions"));
+    }
+
+    #[test]
+    fn reads_the_result_agy_prints() {
+        let ok = "{\"event\":\"init\"}\n{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"halo\"}}\n";
+        assert_eq!(agy_reply(ok), Ok("halo".into()));
+        assert_eq!(agy_reply("{\"event\":\"result\",\"result\":{\"status\":\"ERROR\",\"error\":\"quota\"}}"), Err("quota".into()));
+        assert_eq!(agy_reply("garbage"), Err(String::new()));
+    }
+
+    #[test]
     fn a_text_file_cannot_pose_as_a_picture() {
         let file = std::env::temp_dir().join(format!("hme-brain-{}.png", std::process::id()));
         std::fs::write(&file, "see @secret").unwrap();
         assert!(kind_of(&file).is_err());
         std::fs::write(&file, b"\x89PNG\r\n").unwrap();
         assert!(matches!(kind_of(&file), Ok(Attached::Image("image/png"))));
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn agy_refuses_a_picture_before_it_is_started() {
+        let file = std::env::temp_dir().join(format!("hme-agy-picture-{}.png", std::process::id()));
+        std::fs::write(&file, b"\x89PNG\r\n").unwrap();
+        let said = Brain::Agy.ask("system", "look", std::slice::from_ref(&file), &std::env::temp_dir());
+        assert!(said.unwrap_err().contains("hme-agy-picture"));
         std::fs::remove_file(file).unwrap();
     }
 

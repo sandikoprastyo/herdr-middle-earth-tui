@@ -28,7 +28,7 @@ The **Changes** menu. Screenshots use sample projects.
 
 | Menu | What it does |
 |---|---|
-| Inbox | Brainstorming notes that Gandalf answers (through `omp` or `claude`, your choice) |
+| Inbox | Brainstorming notes that Gandalf answers (through `omp`, `claude` or `agy`, your choice) |
 | PR, Issue | From GitHub (`gh`) or GitLab (`glab`) |
 | Kanban | Jira or ClickUp |
 | Summary | What needs your attention, plus **Write daily** to write your standup |
@@ -56,7 +56,7 @@ Some features need a particular harness:
 
 | Feature | Needs |
 |---|---|
-| Inbox, Files, Write daily, review in Changes, Second pair of eyes | `omp` (the default) or `claude`, signed in: pick one under **Settings → Gandalf brain**. The menu runs it for you, whichever agent you work in |
+| Inbox, Files, Write daily, review in Changes, Second pair of eyes | `omp` (the default), `claude` or `agy`, signed in: pick one under **Settings → Gandalf brain**. The menu runs it for you, whichever agent you work in |
 | `/fellowship` ([extras/](extras/)) | `omp` |
 | `/gandalf`, `/task` ([extras/](extras/)) | `omp` or `claude` |
 
@@ -67,7 +67,7 @@ For agent status to be detected, install Herdr's integration for the agent you u
 - Windows 10/11 and Windows Terminal
 - [Herdr](https://herdr.dev) 0.9.3+ and git
 - Optional, depending on the menus you use:
-  - `omp` or `claude`, signed in, for Gandalf (see the table above)
+  - `omp`, `claude` or `agy`, signed in, for Gandalf (see the table above)
   - `gh` (`gh auth login`) or `glab` (`glab auth login`)
   - a Jira or ClickUp token
   - `claude`, for the usage figures at the top right
@@ -142,8 +142,9 @@ JIRA_API_TOKEN=...
 ## Data and privacy
 
 - All settings, notes and uploaded files live in `%APPDATA%\herdr\middle-earth`, outside this repo.
-- Inbox, Files, Write daily, review and Second pair of eyes **send their content to the model** behind the chosen brain (`omp` or `claude`). Do not include confidential data without permission. Reviews skip files such as `.env` and keys, and files whose changes look like they hold a token or private key, but a plain password written in code is still sent.
-- - Either brain only reads the text the menu sends it: it runs with no tools and no MCP servers, and `@file` mentions in that text open nothing. With `claude`, Word, Excel and PowerPoint files are turned into text by `omp`, so they need `omp` installed (no login). `agy` is not offered: it has no way to switch its tools off.
+- Inbox, Files, Write daily, review and Second pair of eyes **send their content to the model** behind the chosen brain (`omp`, `claude` or `agy`). Do not include confidential data without permission. Reviews skip files such as `.env` and keys, and files whose changes look like they hold a token or private key, but a plain password written in code is still sent.
+- `omp` and `claude` only read the text the menu sends them: they run with no tools and no MCP servers, and `@file` mentions in that text open nothing. With `claude`, Word, Excel and PowerPoint files are turned into text by `omp`, so they need `omp` installed (no login).
+- **`agy` is less contained.** It has no way to switch its tools off, so the menu denies their permissions for each call (reading and writing files, commands, URLs, MCP) without touching your `agy` settings, and runs it sandboxed in an empty folder. It **can still search the web and start subagents** (image generation included), so text in a note or attachment could talk it into sending parts of what it was given to the web. It also keeps each call in its own conversation history, and adds your global `agy` rules and skills to it. It takes no pictures, and PDF and Office files need `omp` installed.
 - The VPN script runs only after you confirm in the menu and accept the Administrator prompt.
 
 ## Uninstall
