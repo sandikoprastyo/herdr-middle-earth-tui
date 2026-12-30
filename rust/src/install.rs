@@ -1,0 +1,726 @@
+//! `menu install` and `menu uninstall`. Everything the installer needs is inside the binary.
+//! Running it again is safe: notes, settings and tokens are never overwritten, and a file of
+//! yours is backed up before it changes.
+use crate::herdr::{self, list, text};
+use crate::{data, font, proc, songs};
+use regex_lite::Regex;
+use serde_json::{Map, Value, json};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const THEME: &str = include_str!("../../assets/config.toml");
+const BACKDROP: &[u8] = include_bytes!("../../assets/backdrop.png");
+const SOUNDS: [(&str, &[u8]); 2] = [
+    ("done-alert.mp3", include_bytes!("../../assets/done-alert.mp3")),
+    ("needs-you.mp3", include_bytes!("../../assets/needs-you.mp3")),
+];
+const PROFILE: &str = "Herdr Middle-earth";
+const EXE: &str = "menu.exe";
+/// What earlier versions put in app/ and beside the data.
+const OLD_APP: &[&str] = &[
+    "cast.ts", "changes.ts", "clickup.ts", "config.ts", "conflicts.ts", "daily.md", "eye.ts", "fellowship.ts", "font.ts", "forge.ts", "gandalf.ts", "i18n.ts", "icons.ts",
+    "jira.ts", "lore.json", "lore.ts", "music.ts", "package.json", "player.ps1", "prompts.json", "rail.ts", "sessions.ts", "settings.ts", "songs.json", "sprite.ts",
+    "sprites", "status.ts", "summary.ts", "text.json", "toast.ps1", "toast.ts", "tracker.ts", "types.ts", "wiki.ts", "wikipage.ts",
+];
+const OLD_DATA: &[&str] = &["clickup.js", "gitlab.js", "herdr-plugin.toml", "rail.js", "status.js", "gandalf.js", "summary.js", "changes.js"];
+
+pub struct Paths {
+    pub appdata: PathBuf,
+    pub local: PathBuf,
+    /// Herdr's config.toml, which HERDR_CONFIG_PATH may move.
+    pub config: PathBuf,
+}
+
+impl Paths {
+    fn from_env() -> Result<Self, String> {
+        let dir = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute()).ok_or_else(|| t!("install.noFolder", name = name));
+        let (appdata, local) = (dir("APPDATA")?, dir("LOCALAPPDATA")?);
+        let config = std::env::var_os("HERDR_CONFIG_PATH").map_or_else(|| appdata.join("herdr").join("config.toml"), PathBuf::from);
+        Ok(Paths { appdata, local, config })
+    }
+
+    fn herdr(&self) -> PathBuf {
+        self.appdata.join("herdr")
+    }
+
+    fn data(&self) -> PathBuf {
+        self.herdr().join("middle-earth")
+    }
+
+    fn app(&self) -> PathBuf {
+        self.data().join("app")
+    }
+
+    fn fonts(&self) -> PathBuf {
+        self.local.join("Microsoft").join("Windows").join("Fonts")
+    }
+
+    fn terminal_settings(&self) -> Vec<PathBuf> {
+        ["Microsoft.WindowsTerminal_8wekyb3d8bbwe", "Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe"]
+            .iter()
+            .map(|package| self.local.join("Packages").join(package).join("LocalState").join("settings.json"))
+            .filter(|file| file.exists())
+            .collect()
+    }
+
+    fn fragment(&self) -> PathBuf {
+        self.local.join("Microsoft").join("Windows Terminal").join("Fragments").join("MiddleEarth")
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Options {
+    /// Off: write and remove files only, leave the Herdr server alone.
+    pub herdr: bool,
+    /// Off: don't register the icon font with Windows (the one step that writes the registry).
+    pub font: bool,
+}
+
+/// `menu install|uninstall [--no-herdr] [--no-font]`. An unknown argument changes nothing.
+pub fn run(uninstall: bool, args: impl Iterator<Item = String>) -> Result<(), String> {
+    let mut options = Options { herdr: true, font: true };
+    for arg in args {
+        match arg.as_str() {
+            "--no-herdr" => options.herdr = false,
+            "--no-font" => options.font = false,
+            _ => return Err(t!("install.usage").into()),
+        }
+    }
+    let paths = Paths::from_env()?;
+    if uninstall {
+        return self::uninstall(&paths, options);
+    }
+    if options.herdr && !found("herdr") {
+        return Err(t!("install.herdr").into());
+    }
+    if !found("git") {
+        return Err(t!("install.git").into());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    install(&paths, options, &exe)
+}
+
+fn found(program: &str) -> bool {
+    proc::output(Command::new("where").arg(program), b"", Duration::from_secs(30)).is_ok_and(|out| out.ok)
+}
+
+fn say(text: impl std::fmt::Display) {
+    println!("{text}");
+}
+
+fn at(path: &Path) -> impl Fn(std::io::Error) -> String {
+    move |error| format!("{}: {error}", path.display())
+}
+
+fn read_text(path: &Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        // Not text we can read: stop rather than replace it.
+        Err(error) => Err(at(path)(error)),
+    }
+}
+
+/// Writes only when the content differs: a file in use and unchanged is left alone.
+fn put(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if std::fs::read(path).is_ok_and(|old| old == bytes) {
+        return Ok(());
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(at(dir))?;
+    }
+    data::write_atomic(path, bytes).map_err(at(path))
+}
+
+fn stamp() -> u128 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())
+}
+
+/// Copies the file aside as `<name>.bak-<time>` before it is changed.
+fn backup(path: &Path) -> Result<PathBuf, String> {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(format!(".bak-{}", stamp()));
+    let copy = PathBuf::from(name);
+    std::fs::copy(path, &copy).map_err(at(path))?;
+    Ok(copy)
+}
+
+/// A running program can't be overwritten, but it can be renamed out of the way.
+fn place_exe(from: &Path, app: &Path) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(app).map_err(at(app))?;
+    // Copies set aside earlier go once nothing runs them.
+    for entry in std::fs::read_dir(app).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with("menu.exe.old-") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    let to = app.join(EXE);
+    let bytes = std::fs::read(from).map_err(at(from))?;
+    if std::fs::read(&to).is_ok_and(|old| old == bytes) {
+        return Ok(to);
+    }
+    if to.exists() {
+        std::fs::rename(&to, app.join(format!("menu.exe.old-{}", stamp()))).map_err(at(&to))?;
+    }
+    std::fs::write(&to, bytes).map_err(at(&to))?;
+    Ok(to)
+}
+
+fn plugin_manifest(exe: &Path) -> String {
+    let exe = exe.to_string_lossy().replace('\\', "/");
+    let command = |args: &[&str]| json!(std::iter::once(exe.as_str()).chain(args.iter().copied()).collect::<Vec<_>>()).to_string();
+    format!(
+        r#"id = "middle-earth"
+name = "Middle-earth menu"
+version = "1.0.0"
+min_herdr_version = "0.9.3"
+platforms = ["windows"]
+
+[[panes]]
+id = "rail"
+title = "menu"
+placement = "split"
+command = {rail}
+
+[[panes]]
+id = "wiki"
+title = "wiki"
+placement = "tab"
+command = {wiki}
+
+[[actions]]
+id = "toggle"
+title = "Menu: toggle"
+contexts = ["pane", "workspace"]
+command = {toggle}
+
+[[events]]
+on = "tab.created"
+command = {ensure}
+"#,
+        rail = command(&[]),
+        wiki = command(&["wiki"]),
+        toggle = command(&["--toggle"]),
+        ensure = command(&["--ensure"]),
+    )
+}
+
+/// The tables of config.toml Middle-earth sets; keys, terminal and the rest stay yours.
+fn ours(table: &str) -> bool {
+    Regex::new(r"^(theme(\.custom.*)?|ui|ui\.sidebar.*|ui\.sound|ui\.toast.*)$").expect("pattern").is_match(table)
+}
+
+/// A command an older version wrote: Node running a file of ours.
+fn old_command() -> Regex {
+    Regex::new(r"(?i)\bnode(\.exe)?\b.*middle-earth").expect("pattern")
+}
+
+/// config.toml split into what stands above the first table and the tables that are not ours.
+fn others(current: &str) -> (String, Vec<String>) {
+    let header = Regex::new(r"^\[\[?([\w.-]+)\]\]?[ \t]*(#.*)?$").expect("pattern");
+    let mut preamble = String::new();
+    let mut blocks: Vec<(String, String)> = Vec::new();
+    for line in current.lines() {
+        if let Some(found) = header.captures(line) {
+            blocks.push((found[1].to_string(), String::new()));
+        }
+        // Our own heading comment goes with our tables.
+        if line.starts_with("# Middle-earth") {
+            continue;
+        }
+        let block = blocks.last_mut().map_or(&mut preamble, |b| &mut b.1);
+        block.push_str(line);
+        block.push('\n');
+    }
+    let old = old_command();
+    let kept = blocks
+        .into_iter()
+        .filter(|(name, body)| match name.as_str() {
+            "keys.command" => !body.contains("middle-earth.toggle") && !old.is_match(body),
+            _ => !ours(name),
+        })
+        .map(|(_, body)| body.trim().to_string())
+        .collect();
+    (preamble.trim().to_string(), kept)
+}
+
+fn joined(parts: impl IntoIterator<Item = String>) -> String {
+    let parts: Vec<String> = parts.into_iter().filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() { String::new() } else { format!("{}\n", parts.join("\n\n")) }
+}
+
+fn themed(current: &str) -> String {
+    let (mut preamble, kept) = others(current);
+    if !Regex::new(r"(?m)^onboarding\s*=").expect("pattern").is_match(&preamble) {
+        preamble = format!("onboarding = false\n{preamble}").trim().to_string();
+    }
+    joined(std::iter::once(preamble).chain(kept).chain([THEME.replace("\r\n", "\n").trim().to_string()]))
+}
+
+fn unthemed(current: &str) -> String {
+    let (preamble, kept) = others(current);
+    joined(std::iter::once(preamble).chain(kept))
+}
+
+/// Applies `change` to config.toml, keeping a backup of the one it replaces.
+fn edit_config(file: &Path, change: fn(&str) -> String) -> Result<Option<PathBuf>, String> {
+    let current = read_text(file)?.unwrap_or_default();
+    let current = current.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    let next = change(&current);
+    if next == current {
+        return Ok(None);
+    }
+    let copy = (!current.is_empty()).then(|| backup(file)).transpose()?;
+    put(file, next.as_bytes())?;
+    Ok(copy)
+}
+
+/// The installed font with exactly this content, or a new name for it: a font in use can't be
+/// overwritten.
+fn write_font(dir: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+    let same = font_files(dir).into_iter().find(|file| std::fs::read(file).is_ok_and(|old| old == bytes));
+    if let Some(file) = same {
+        return Ok(file);
+    }
+    // FNV-1a: only has to tell one build of the font from another.
+    let hash = bytes.iter().fold(0x811c_9dc5u32, |hash, b| (hash ^ u32::from(*b)).wrapping_mul(0x0100_0193));
+    let file = dir.join(format!("middle-earth-icons-{hash:08x}.ttf"));
+    put(&file, bytes)?;
+    Ok(file)
+}
+
+fn font_files(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("middle-earth-icons-") && n.ends_with(".ttf")))
+        .collect()
+}
+
+const FONT_KEY: &str = r"HKCU\Software\Microsoft\Windows NT\CurrentVersion\Fonts";
+
+/// Adds or removes the font for running programs, then tells them the fonts changed.
+fn announce_font(call: &str, file: &Path) -> Result<(), String> {
+    let script = format!(
+        "Add-Type -Name F -Namespace M -MemberDefinition '[DllImport(\"gdi32.dll\")]public static extern int {call}([MarshalAs(UnmanagedType.LPWStr)]string p);[DllImport(\"user32.dll\")]public static extern bool PostMessage(System.IntPtr h,uint m,System.IntPtr w,System.IntPtr l);'; [void][M.F]::{call}({}); [void][M.F]::PostMessage([IntPtr]0xffff, 0x1D, [IntPtr]::Zero, [IntPtr]::Zero)",
+        proc::quote(&file.to_string_lossy())
+    );
+    checked(Command::new("powershell").args(["-NoProfile", "-Command", &script]))
+}
+
+fn checked(command: &mut Command) -> Result<(), String> {
+    let name = command.get_program().to_string_lossy().into_owned();
+    let out = proc::output(command, b"", Duration::from_secs(60)).map_err(|e| format!("{name}: {e}"))?;
+    if out.ok { Ok(()) } else { Err(format!("{name}: {}", out.stderr.trim())) }
+}
+
+fn register_font(file: &Path) -> Result<(), String> {
+    let name = format!("{} (TrueType)", font::FAMILY);
+    checked(Command::new("reg").args(["add", FONT_KEY, "/v", &name, "/t", "REG_SZ", "/d"]).arg(file).arg("/f"))?;
+    announce_font("AddFontResourceW", file)
+}
+
+/// Every font setting of a Windows Terminal settings file: the defaults first, then each profile.
+fn each_profile(settings: &mut Value, mut change: impl FnMut(&mut Map<String, Value>, bool)) {
+    let Some(root) = settings.as_object_mut() else { return };
+    let profiles = root.entry("profiles").or_insert_with(|| json!({}));
+    // Very old settings files have a plain list here.
+    let (defaults, profiles) = match profiles {
+        Value::Array(profiles) => (None, Some(profiles)),
+        Value::Object(profiles) => {
+            profiles.entry("defaults").or_insert_with(|| json!({}));
+            let mut defaults = None;
+            let mut rest = None;
+            for (key, value) in profiles.iter_mut() {
+                match (key.as_str(), value) {
+                    ("defaults", Value::Object(value)) => defaults = Some(value),
+                    ("list", Value::Array(value)) => rest = Some(value),
+                    _ => {}
+                }
+            }
+            (defaults, rest)
+        }
+        _ => return,
+    };
+    if let Some(defaults) = defaults {
+        change(defaults, true);
+    }
+    for profile in profiles.into_iter().flatten().filter_map(Value::as_object_mut) {
+        change(profile, false);
+    }
+}
+
+fn face_of(profile: &Map<String, Value>) -> Option<String> {
+    profile.get("font").and_then(|font| font["face"].as_str()).filter(|face| !face.is_empty()).map(String::from)
+}
+
+/// Names the icon font behind each profile's own font, so every tab can draw it.
+fn add_fallback(settings: &mut Value) {
+    each_profile(settings, |profile, default| {
+        let face = face_of(profile);
+        if !default && face.is_none() {
+            return;
+        }
+        let face = face.unwrap_or_else(|| "Cascadia Mono".into());
+        if !face.contains(font::FAMILY) {
+            let font = profile.entry("font").or_insert_with(|| json!({}));
+            if let Some(font) = font.as_object_mut() {
+                font.insert("face".into(), json!(format!("{face}, {}", font::FAMILY)));
+            }
+        }
+    });
+}
+
+fn remove_fallback(settings: &mut Value) {
+    each_profile(settings, |profile, _| {
+        let Some(face) = face_of(profile).filter(|face| face.contains(font::FAMILY)) else { return };
+        let kept: Vec<&str> = face.split(',').map(str::trim).filter(|name| *name != font::FAMILY).collect();
+        let Some(font) = profile.get_mut("font").and_then(Value::as_object_mut) else { return };
+        if kept.is_empty() {
+            font.remove("face");
+        } else {
+            font.insert("face".into(), json!(kept.join(", ")));
+        }
+    });
+}
+
+/// Applies `change` to one settings file. False when it can't be read as JSON (comments, say).
+fn edit_terminal(file: &Path, change: fn(&mut Value)) -> Result<bool, String> {
+    let Some(content) = read_text(file)? else { return Ok(false) };
+    let Ok(before) = serde_json::from_str::<Value>(content.trim_start_matches('\u{feff}')) else { return Ok(false) };
+    let mut settings = before.clone();
+    change(&mut settings);
+    if settings != before {
+        let mut out = Vec::new();
+        let format = serde_json::ser::PrettyFormatter::with_indent(b"    ");
+        serde::Serialize::serialize(&settings, &mut serde_json::Serializer::with_formatter(&mut out, format)).map_err(|e| e.to_string())?;
+        out.push(b'\n');
+        backup(file)?;
+        put(file, &out)?;
+    }
+    Ok(true)
+}
+
+/// A profile with the backdrop, as a fragment Windows Terminal picks up by itself.
+fn fragment(data: &Path) -> String {
+    let colors = [
+        "#302823", "#d9502e", "#8fa05a", "#e0a640", "#7a8fb0", "#b07a9a", "#6aa8a0", "#d8cbb8", "#6e6058", "#f0663a", "#a8b86a", "#f5c255", "#93a8c8", "#c890b0", "#82c0b8", "#f4ead8",
+    ];
+    let mut scheme = Map::new();
+    for (key, value) in [("name", "Mordor"), ("background", "#120e0d"), ("foreground", "#e4d6c2"), ("cursorColor", "#f07a3a"), ("selectionBackground", "#38251b")] {
+        scheme.insert(key.into(), json!(value));
+    }
+    for (i, name) in ["black", "red", "green", "yellow", "blue", "purple", "cyan", "white"].into_iter().enumerate() {
+        scheme.insert(name.into(), json!(colors[i]));
+        scheme.insert(format!("bright{}{}", name[..1].to_uppercase(), &name[1..]), json!(colors[i + 8]));
+    }
+    let profile = json!({
+        "guid": "{7d1f4c2a-9b3e-4f6a-8c51-2e0a6b9d4f13}", "name": PROFILE,
+        "commandline": "%LOCALAPPDATA%\\Programs\\Herdr\\bin\\herdr.exe", "startingDirectory": "%USERPROFILE%",
+        "colorScheme": "Mordor", "font": { "size": 10 }, "padding": "6, 4", "opacity": 90,
+        "backgroundImage": data.join("backdrop.png"), "backgroundImageOpacity": 0.15, "backgroundImageStretchMode": "uniformToFill",
+    });
+    serde_json::to_string_pretty(&json!({ "schemes": [scheme], "profiles": [profile] })).unwrap_or_default()
+}
+
+fn menu_panes() -> Result<(Vec<String>, Vec<String>), String> {
+    let reply = herdr::api(&["pane", "list"])?;
+    let (mut menus, mut rest) = (Vec::new(), Vec::new());
+    for pane in list(&reply["panes"]) {
+        let id = text(&pane["pane_id"]).to_string();
+        if text(&pane["label"]) == herdr::LABEL { menus.push(id) } else { rest.push(id) }
+    }
+    Ok((menus, rest))
+}
+
+/// Links the plugin and reopens menus so they run the new program.
+fn restart(app: &Path, exe: &Path) -> Result<(), String> {
+    let _ = herdr::run(&["plugin", "unlink", "middle-earth"]);
+    herdr::run(&["plugin", "link", &app.to_string_lossy()])?;
+    let Ok((menus, rest)) = herdr::run(&["server", "reload-config"]).and_then(|_| menu_panes()) else {
+        say(t!("install.notRunning"));
+        return Ok(());
+    };
+    // A pane may close on its own meanwhile.
+    for pane in menus {
+        let _ = herdr::run(&["pane", "close", &pane]);
+    }
+    for pane in rest {
+        let _ = proc::output(Command::new(exe).arg("--ensure").env("HERDR_PANE_ID", pane), b"", Duration::from_secs(30));
+    }
+    Ok(())
+}
+
+fn remove(path: &Path) {
+    let _ = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+}
+
+/// `source` is the program to install: this one.
+pub fn install(paths: &Paths, options: Options, source: &Path) -> Result<(), String> {
+    let (data, app) = (paths.data(), paths.app());
+    let exe = place_exe(source, &app)?;
+    put(&app.join("herdr-plugin.toml"), plugin_manifest(&exe).as_bytes())?;
+    put(&data.join("backdrop.png"), BACKDROP)?;
+    for (name, sound) in SOUNDS {
+        put(&paths.herdr().join("sounds").join(name), sound)?;
+    }
+    edit_config(&paths.config, themed)?;
+    let config = read_text(&paths.config)?.unwrap_or_default();
+    for (number, _) in config.lines().enumerate().filter(|(_, line)| old_command().is_match(line)) {
+        say(t!("install.leftover", file = paths.config.display(), line = number + 1));
+    }
+
+    // The pixel icon font, for this user only.
+    let font_file = write_font(&paths.fonts(), &font::build())?;
+    if options.font {
+        register_font(&font_file)?;
+    }
+    let mut fallback_set = false;
+    for file in paths.terminal_settings() {
+        if edit_terminal(&file, add_fallback)? {
+            fallback_set = true;
+        } else {
+            say(t!("install.fontManual", family = font::FAMILY, file = file.display()));
+        }
+    }
+    songs::build(&data.join("music"))?;
+
+    // Only the first time: a later choice of emoji in Setting stays.
+    let settings = data.join("config.json");
+    if fallback_set && data::read_json(&settings).is_none_or(|c| c.get("pixelIcons").is_none()) {
+        if let Err(error) = data::save_to(&settings, json!({ "pixelIcons": true })) {
+            say(error);
+        }
+    }
+
+    let has_profile = paths.terminal_settings().iter().any(|f| std::fs::read_to_string(f).is_ok_and(|s| s.contains(&format!("\"{PROFILE}\""))));
+    if !has_profile {
+        put(&paths.fragment().join("middle-earth.json"), fragment(&data).as_bytes())?;
+        say(t!("install.profile"));
+    }
+
+    if options.herdr {
+        restart(&app, &exe)?;
+    }
+    // Last, so a failure above leaves the old installation's files in place.
+    OLD_APP.iter().for_each(|name| remove(&app.join(name)));
+    OLD_DATA.iter().for_each(|name| remove(&data.join(name)));
+
+    if !found("omp") {
+        say(t!("install.omp"));
+    }
+    say(t!("install.done", app = app.display()));
+    Ok(())
+}
+
+/// Removes app/, moving this program out first when it runs from there.
+fn remove_app(app: &Path) -> Result<(), String> {
+    if let (Ok(exe), Ok(inside)) = (std::env::current_exe().and_then(std::fs::canonicalize), std::fs::canonicalize(app)) {
+        if exe.starts_with(inside) {
+            let aside = std::env::temp_dir().join(format!("middle-earth-menu-{}.exe", stamp()));
+            std::fs::rename(&exe, aside).map_err(at(&exe))?;
+        }
+    }
+    // Menus just closed may still hold the program for a moment.
+    for _ in 0..20 {
+        match std::fs::remove_dir_all(app) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
+    Err(t!("uninstall.inUse", path = app.display()))
+}
+
+/// The player quits once music.json says so; the person's own choice is put back afterwards.
+fn stop_music(data: &Path) {
+    let file = data.join("music.json");
+    let Ok(before) = std::fs::read(&file) else { return };
+    let mut state = data::read_json(&file).filter(Value::is_object).unwrap_or_else(|| json!({}));
+    state["on"] = json!(false);
+    if std::fs::write(&file, state.to_string()).is_ok() {
+        std::thread::sleep(Duration::from_secs(1));
+        let _ = std::fs::write(&file, before);
+    }
+}
+
+pub fn uninstall(paths: &Paths, options: Options) -> Result<(), String> {
+    let (data, app) = (paths.data(), paths.app());
+    if options.herdr {
+        // Without a running server there is nothing to close or unlink.
+        if let Ok((menus, _)) = menu_panes() {
+            for pane in menus {
+                let _ = herdr::run(&["pane", "close", &pane]);
+            }
+        }
+        let _ = herdr::run(&["plugin", "unlink", "middle-earth"]);
+    }
+    // A config that never had Middle-earth keeps its own theme.
+    if read_text(&paths.config)?.is_some_and(|c| c.contains("middle-earth")) {
+        if let Some(copy) = edit_config(&paths.config, unthemed)? {
+            say(t!("uninstall.config", file = copy.display()));
+        }
+    }
+    if options.herdr {
+        let _ = herdr::run(&["server", "reload-config"]);
+    }
+    for file in paths.terminal_settings() {
+        if !edit_terminal(&file, remove_fallback)? {
+            say(t!("uninstall.fontManual", family = font::FAMILY, file = file.display()));
+        }
+    }
+    remove(&paths.fragment().join("middle-earth.json"));
+    let _ = std::fs::remove_dir(paths.fragment());
+    for (name, sound) in SOUNDS {
+        let file = paths.herdr().join("sounds").join(name);
+        if std::fs::read(&file).is_ok_and(|content| content == sound) {
+            remove(&file);
+        }
+    }
+    if options.font {
+        let name = format!("{} (TrueType)", font::FAMILY);
+        // Already gone is fine.
+        let _ = checked(Command::new("reg").args(["delete", FONT_KEY, "/v", &name, "/f"]));
+    }
+    for file in font_files(&paths.fonts()) {
+        if options.font {
+            let _ = announce_font("RemoveFontResourceW", &file);
+        }
+        if std::fs::remove_file(&file).is_err() {
+            say(t!("uninstall.inUse", path = file.display()));
+        }
+    }
+    stop_music(&data);
+    remove_app(&app)?;
+    say(t!("uninstall.done", data = data.display()));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OLD: &str = r#"# mine
+onboarding = true
+
+[terminal]
+shell = "pwsh"
+
+[ui]
+tab_bar_right = [
+  { type = "command", command = 'node %APPDATA%\herdr\middle-earth\app\status.ts' },
+]
+
+# Middle-earth: the Shire in light mode, Mordor in dark.
+[theme]
+name = "old"
+
+[[keys.command]]
+command = "middle-earth.toggle"
+
+[[keys.command]]
+command = "lazygit"
+
+[[keys.command]]
+command = "code C:/Users/x/AppData/Roaming/herdr/middle-earth/inbox"
+
+[[keys.command]]
+command = "node C:/Users/x/AppData/Roaming/herdr/middle-earth/rail.js --toggle"
+"#;
+
+    #[test]
+    fn themes_config_once_and_keeps_the_rest() {
+        let next = themed(OLD);
+        assert_eq!(themed(&next), next, "a second install changes nothing");
+        assert!(next.starts_with("# mine\nonboarding = true\n\n[terminal]\nshell = \"pwsh\"\n\n"), "{next}");
+        for kept in ["lazygit", "herdr/middle-earth/inbox"] {
+            assert!(next.contains(kept), "{kept}");
+        }
+        assert!(!old_command().is_match(&next) && !next.contains("name = \"old\""));
+        assert_eq!(next.matches("middle-earth.toggle").count(), 1);
+        assert_eq!(next.matches("[theme]").count(), 1);
+
+        let back = unthemed(&next);
+        assert!(!back.contains("[theme") && !back.contains("[ui") && !back.contains("middle-earth.toggle"), "{back}");
+        assert!(back.contains("lazygit") && back.contains("shell = \"pwsh\""));
+        assert!(themed("").starts_with("onboarding = false\n\n# Middle-earth"));
+    }
+
+    #[test]
+    fn adds_and_removes_the_fallback_font() {
+        let before = json!({ "b": 1, "profiles": { "list": [{ "name": "a" }, { "name": "b", "font": { "face": "Fira Code", "size": 11 } }] }, "a": 2 });
+        let mut settings = before.clone();
+        add_fallback(&mut settings);
+        add_fallback(&mut settings);
+        assert_eq!(settings["profiles"]["defaults"]["font"]["face"], "Cascadia Mono, Middle-earth Icons");
+        assert_eq!(settings["profiles"]["list"][1]["font"]["face"], "Fira Code, Middle-earth Icons");
+        assert!(settings["profiles"]["list"][0]["font"].is_null());
+        assert_eq!(settings.as_object().unwrap().keys().collect::<Vec<_>>(), ["b", "profiles", "a"], "order is kept");
+        remove_fallback(&mut settings);
+        assert_eq!(settings["profiles"]["list"][1], before["profiles"]["list"][1]);
+
+        let mut old = json!({ "profiles": [{ "font": { "face": "Consolas" } }] });
+        add_fallback(&mut old);
+        assert_eq!(old["profiles"][0]["font"]["face"], "Consolas, Middle-earth Icons");
+    }
+
+    #[test]
+    fn installs_and_uninstalls_in_a_made_up_profile() {
+        let root = std::env::temp_dir().join(format!("hme-install-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let appdata = root.join("app data");
+        let paths = Paths { config: appdata.join("herdr").join("config.toml"), appdata, local: root.join("local") };
+        let terminal = paths.local.join(r"Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState\settings.json");
+        let data = paths.data();
+        let mine = [(data.join(".env"), "TOKEN=x\n"), (data.join("inbox").join("note.md"), "# note\n"), (data.join("config.json"), "{ \"language\": \"id\" }")];
+        for (file, content) in mine.iter().chain(&[(paths.config.clone(), OLD), (terminal.clone(), "{ \"profiles\": {} }"), (data.join("app").join("rail.ts"), "old")]) {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, content).unwrap();
+        }
+        let source = root.join("download.exe");
+        std::fs::write(&source, "program").unwrap();
+        // Neither the Herdr server nor the registry is touched.
+        let options = Options { herdr: false, font: false };
+        let snapshot = |paths: &Paths| {
+            let mut files = Vec::new();
+            let mut dirs = vec![paths.appdata.clone(), paths.local.clone()];
+            while let Some(dir) = dirs.pop() {
+                for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                    let path = entry.path();
+                    if path.is_dir() { dirs.push(path) } else { files.push((path.clone(), std::fs::read(path).unwrap().len())) }
+                }
+            }
+            files.sort();
+            files
+        };
+
+        install(&paths, options, &source).unwrap();
+        let first = snapshot(&paths);
+        install(&paths, options, &source).unwrap();
+        assert_eq!(snapshot(&paths), first, "a second install adds no file, not even a backup");
+        assert!(data.join("app").join(EXE).exists() && !data.join("app").join("rail.ts").exists());
+        assert!(data.join("music").join("santai.wav").exists() && paths.fragment().join("middle-earth.json").exists());
+        assert_eq!(font_files(&paths.fonts()).len(), 1);
+        let config = data::read_json(&data.join("config.json")).unwrap();
+        assert_eq!((config["language"].as_str(), config["pixelIcons"].as_bool()), (Some("id"), Some(true)));
+        assert!(std::fs::read_to_string(&terminal).unwrap().contains(font::FAMILY));
+        // A newer program replaces the installed one.
+        std::fs::write(&source, "newer program").unwrap();
+        install(&paths, options, &source).unwrap();
+        assert_eq!(std::fs::read(data.join("app").join(EXE)).unwrap(), b"newer program");
+
+        uninstall(&paths, options).unwrap();
+        assert!(!paths.app().exists() && !paths.fragment().exists());
+        assert!(font_files(&paths.fonts()).is_empty());
+        assert!(!paths.herdr().join("sounds").join("done-alert.mp3").exists());
+        assert!(!std::fs::read_to_string(&terminal).unwrap().contains(font::FAMILY));
+        assert!(!std::fs::read_to_string(&paths.config).unwrap().contains("[theme"));
+        assert_eq!(std::fs::read_to_string(data.join(".env")).unwrap(), "TOKEN=x\n");
+        assert_eq!(std::fs::read_to_string(data.join("inbox").join("note.md")).unwrap(), "# note\n");
+        uninstall(&paths, options).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

@@ -175,7 +175,7 @@ pub fn save(patch: Value) -> Result<(), String> {
     save_to(&dir().join("config.json"), patch)
 }
 
-fn save_to(file: &std::path::Path, patch: Value) -> Result<(), String> {
+pub fn save_to(file: &std::path::Path, patch: Value) -> Result<(), String> {
     // Saving over a file that does not parse would replace every setting with a default.
     if file.exists() && !read_json(file).is_some_and(|v| v.is_object()) {
         return Err(t!("setting.brokenConfig", file = file.display()));

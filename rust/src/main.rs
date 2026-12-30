@@ -1,7 +1,8 @@
 //! `menu` draws the rail; `menu --toggle` and `menu --ensure` open or close it;
 //! `menu status` is Herdr's status line; `menu wiki <key>` is a page in its own tab;
 //! `menu gandalf|review|daily|eye <note>` are the background jobs that answer a note;
-//! `menu tasks` lists the open tracker tasks and `menu claude-status` is Claude Code's status line.
+//! `menu tasks` lists the open tracker tasks and `menu claude-status` is Claude Code's status line;
+//! `menu install` and `menu uninstall` set it all up or take it away.
 #[macro_use]
 mod text;
 mod console;
@@ -10,6 +11,7 @@ mod eye;
 mod fellowship;
 mod font;
 mod herdr;
+mod install;
 mod music;
 mod notes;
 mod proc;
@@ -36,6 +38,7 @@ fn main() {
             Some("--usage") => status::refresh_usage(),
             _ => status::run(),
         },
+        Some(command @ ("install" | "uninstall")) => install::run(command == "uninstall", args),
         Some("tasks") => {
             tasks::print();
             Ok(())
