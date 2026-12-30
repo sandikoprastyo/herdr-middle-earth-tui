@@ -5,6 +5,7 @@
 //! `menu install` and `menu uninstall` set it all up or take it away.
 #[macro_use]
 mod text;
+mod brain;
 mod console;
 mod data;
 mod eye;

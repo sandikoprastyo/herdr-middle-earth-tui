@@ -1,5 +1,6 @@
 //! The Setting panel: every per-machine choice, checked before it is saved.
 use super::*;
+use crate::brain::Brain;
 use crate::data::{self, config};
 use crate::sources::{self, Fail, Tracker};
 use crate::text;
@@ -59,6 +60,11 @@ impl Ui {
             return self.save_setting(json!({ "forge": choice }));
         }
         self.confirm_choice(forge_name(choice), json!({ "forge": choice }), move || sources::forge(choice)?.check());
+    }
+
+    fn choose_brain(&mut self, choice: &'static str) {
+        let brain = Brain::named(choice);
+        self.confirm_choice(brain.name(), json!({ "brain": choice }), move || brain.check());
     }
 
     fn test_tracker(&mut self, tracker: Tracker, choice: &str) {
@@ -148,6 +154,10 @@ impl Ui {
         options(&mut out, &[("en", "EN · English"), ("id", "ID · Bahasa Indonesia")], if text::language() == 1 { "id" } else { "en" }, |ui, value| {
             ui.store(json!({ "language": value }));
         });
+
+        let brain = Brain::named(&now.brain).name();
+        section(&mut out, t!("set.brain"), brain);
+        options(&mut out, &[("omp", "omp"), ("claude", "claude")], brain, Ui::choose_brain);
 
         let forges: [(&str, &str); 3] = [("gh", "GitHub (gh)"), ("glab", "GitLab (glab)"), ("none", t!("settings.none"))];
         section(&mut out, "PR & ISSUE", chosen(&forges, &now.forge));

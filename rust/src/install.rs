@@ -1,6 +1,7 @@
 //! `menu install` and `menu uninstall`. Everything the installer needs is inside the binary.
 //! Running it again is safe: notes, settings and tokens are never overwritten, and a file of
 //! yours is backed up before it changes.
+use crate::brain::Brain;
 use crate::herdr::{self, list, text};
 use crate::{data, font, proc, songs};
 use regex_lite::Regex;
@@ -509,8 +510,9 @@ pub fn install(paths: &Paths, options: Options, source: &Path) -> Result<(), Str
     OLD_APP.iter().for_each(|name| remove(&app.join(name)));
     OLD_DATA.iter().for_each(|name| remove(&data.join(name)));
 
-    if !found("omp") {
-        say(t!("install.omp"));
+    let brain = Brain::chosen().name();
+    if !found(brain) {
+        say(t!("install.brain", program = brain));
     }
     say(t!("install.done", app = app.display()));
     Ok(())

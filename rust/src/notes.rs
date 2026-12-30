@@ -1,10 +1,10 @@
 //! Inbox notes and Gandalf. A note is one markdown file of
-//! "## Lu" / "## Gandalf" turns. Gandalf runs through omp with every tool off.
+//! "## Lu" / "## Gandalf" turns. Gandalf runs through the chosen brain (brain.rs), with no tools.
+use crate::brain::Brain;
 use crate::{data, proc, time};
 use regex_lite::Regex;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -199,7 +199,7 @@ pub fn job_of(file: &Path) -> &'static str {
     JOBS.into_iter().find(|job| *job == saved).unwrap_or("gandalf")
 }
 
-/// Starts `menu <job> <note>` in the background; it ends by calling omp() or fail().
+/// Starts `menu <job> <note>` in the background; it ends by calling reply() or fail().
 pub fn ask(file: &Path, job: &str) {
     let _ = std::fs::remove_file(beside(file, ".err"));
     let _ = std::fs::write(beside(file, ".job"), job);
@@ -216,35 +216,13 @@ pub fn fail(file: &Path, message: &str) {
     let _ = std::fs::remove_file(beside(file, ".lock"));
 }
 
-/// The prompt is not here: it goes over stdin, so a long note still starts omp and its text
-/// stays out of the process list.
-fn omp_command(system: &str, attachments: &[PathBuf]) -> Command {
-    let mut command = Command::new("omp");
-    command.args(["-p", "--no-tools", "--no-session", "--no-skills", "--no-rules", "--no-extensions", "--no-title", "--system-prompt", system]);
-    command.args(attachments.iter().map(|a| format!("@{}", a.display()))).current_dir(dir());
-    // Without HERDR_* the run doesn't report itself as an agent in the pane it came from.
-    for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("HERDR_") {
-            command.env_remove(key);
-        }
-    }
-    command
-}
-
-pub fn omp(file: &Path, system: &str, prompt: &str, attachments: &[PathBuf]) {
-    let out = match proc::output(&mut omp_command(system, attachments), prompt.as_bytes(), TIMEOUT) {
-        Ok(out) => out,
-        Err(error) => return fail(file, &format!("omp: {error}")),
+/// Asks the brain and adds its answer to the note.
+pub fn reply(file: &Path, system: &str, prompt: &str, attachments: &[PathBuf]) {
+    let said = match Brain::chosen().ask(system, prompt, attachments, &dir()) {
+        Ok(said) => said,
+        Err(why) => return fail(file, &why),
     };
-    let reply = out.stdout.trim();
-    if !out.ok || reply.is_empty() {
-        let why = match out.stderr.trim() {
-            "" => t!("note.noReply"),
-            text => text,
-        };
-        return fail(file, why);
-    }
-    match append(file, "Gandalf", reply) {
+    match append(file, "Gandalf", &said) {
         Ok(()) => {
             let _ = std::fs::remove_file(beside(file, ".job"));
             let _ = std::fs::remove_file(beside(file, ".lock"));
@@ -265,7 +243,7 @@ pub fn answer(file: &Path) {
     if !data::config().vpn_script.is_empty() {
         system += t!("prompt.vpnRule");
     }
-    omp(file, &system, &t!("prompt.note", history = history), &note.attachments);
+    reply(file, &system, &t!("prompt.note", history = history), &note.attachments);
 }
 
 #[cfg(test)]
@@ -298,13 +276,5 @@ mod tests {
             assert_eq!(job_of(&file), job);
         }
         std::fs::remove_file(beside(&file, ".job")).unwrap();
-    }
-
-    #[test]
-    fn omp_gets_no_prompt_on_its_command_line() {
-        let command = omp_command("system", &[PathBuf::from("a.txt")]);
-        let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
-        assert_eq!(args.last().map(String::as_str), Some("@a.txt"));
-        assert_eq!(args.iter().position(|a| a == "system"), Some(args.len() - 2));
     }
 }

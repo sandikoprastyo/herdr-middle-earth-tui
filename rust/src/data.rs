@@ -130,6 +130,8 @@ pub struct Config {
     pub pixel_icons: bool,
     pub notify: bool,
     pub second_eye: bool,
+    /// "omp" or "claude": the CLI that answers as Gandalf.
+    pub brain: String,
 }
 
 fn merged(file: &std::path::Path) -> Map<String, Value> {
@@ -142,6 +144,7 @@ fn merged(file: &std::path::Path) -> Map<String, Value> {
     all.insert("pixelIcons".into(), json!(false));
     all.insert("notify".into(), json!(true));
     all.insert("secondEye".into(), json!(false));
+    all.insert("brain".into(), json!("omp"));
     if let Some(Value::Object(saved)) = read_json(file) {
         all.extend(saved);
     }
@@ -167,6 +170,7 @@ pub fn config() -> Config {
         pixel_icons: on("pixelIcons"),
         notify: on("notify"),
         second_eye: on("secondEye"),
+        brain: text("brain"),
     }
 }
 

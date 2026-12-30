@@ -28,7 +28,7 @@ The **Changes** menu. Screenshots use sample projects.
 
 | Menu | What it does |
 |---|---|
-| Inbox | Brainstorming notes that Gandalf answers |
+| Inbox | Brainstorming notes that Gandalf answers (through `omp` or `claude`, your choice) |
 | PR, Issue | From GitHub (`gh`) or GitLab (`glab`) |
 | Kanban | Jira or ClickUp |
 | Summary | What needs your attention, plus **Write daily** to write your standup |
@@ -37,7 +37,7 @@ The **Changes** menu. Screenshots use sample projects.
 | Worker | The board of your agents: task, time, last report; click one to jump to it |
 | Wiki | Stories of 21 characters and 15 places with pixel art, in the panel or in a new tab |
 | Music | Six original background loops or your own songs (mp3, wav, m4a, wma). Plays from the first launch; **Stop** is remembered. Pauses while no Herdr window is attached. Links open the official film soundtrack in your browser |
-| Settings | Choose the language, gh/glab, the Kanban source, your project folder and more |
+| Settings | Choose the language, Gandalf's brain, gh/glab, the Kanban source, your project folder and more |
 
 ## Supported agent harnesses
 
@@ -56,7 +56,7 @@ Some features need a particular harness:
 
 | Feature | Needs |
 |---|---|
-| Inbox, Files, Write daily, review in Changes, Second pair of eyes | `omp`, signed in: the menu runs it for you, whichever agent you work in |
+| Inbox, Files, Write daily, review in Changes, Second pair of eyes | `omp` (the default) or `claude`, signed in: pick one under **Settings → Gandalf brain**. The menu runs it for you, whichever agent you work in |
 | `/fellowship` ([extras/](extras/)) | `omp` |
 | `/gandalf`, `/task` ([extras/](extras/)) | `omp` or `claude` |
 
@@ -67,7 +67,7 @@ For agent status to be detected, install Herdr's integration for the agent you u
 - Windows 10/11 and Windows Terminal
 - [Herdr](https://herdr.dev) 0.9.3+ and git
 - Optional, depending on the menus you use:
-  - `omp`, signed in (see the table above)
+  - `omp` or `claude`, signed in, for Gandalf (see the table above)
   - `gh` (`gh auth login`) or `glab` (`glab auth login`)
   - a Jira or ClickUp token
   - `claude`, for the usage figures at the top right
@@ -142,7 +142,8 @@ JIRA_API_TOKEN=...
 ## Data and privacy
 
 - All settings, notes and uploaded files live in `%APPDATA%\herdr\middle-earth`, outside this repo.
-- Inbox, Files, Write daily, review and Second pair of eyes **send their content to the model** that `omp` uses. Do not include confidential data without permission. Reviews skip files such as `.env` and keys, and files whose changes look like they hold a token or private key, but a plain password written in code is still sent.
+- Inbox, Files, Write daily, review and Second pair of eyes **send their content to the model** behind the chosen brain (`omp` or `claude`). Do not include confidential data without permission. Reviews skip files such as `.env` and keys, and files whose changes look like they hold a token or private key, but a plain password written in code is still sent.
+- - Either brain only reads the text the menu sends it: it runs with no tools and no MCP servers, and `@file` mentions in that text open nothing. With `claude`, Word, Excel and PowerPoint files are turned into text by `omp`, so they need `omp` installed (no login). `agy` is not offered: it has no way to switch its tools off.
 - The VPN script runs only after you confirm in the menu and accept the Administrator prompt.
 
 ## Uninstall

@@ -221,7 +221,7 @@ fn write_review(note: &Path) -> Result<(), String> {
     std::fs::write(&attachment, if body.is_empty() { t!("changes.noChanges") } else { &body }).map_err(|e| e.to_string())?;
     let left = if skipped.is_empty() { String::new() } else { t!("changes.secretsSkipped", files = skipped.join(", ")) };
     let task = t!("prompt.reviewTask", name = info.name, branch = info.branch, left = left);
-    notes::omp(note, t!("prompt.review"), &task, &[attachment]);
+    notes::reply(note, t!("prompt.review"), &task, &[attachment]);
     Ok(())
 }
 
@@ -431,7 +431,7 @@ pub fn daily(note: &Path) {
     let format = std::fs::read_to_string(skill).unwrap_or_else(|_| t!("prompt.daily").into());
     // The rules come last, so the chosen language holds whatever the skill is written in.
     let system = format!("{format}\n\n{}", t!("prompt.dailyRules"));
-    notes::omp(note, &system, &t!("prompt.dailyData", facts = facts()), &[]);
+    notes::reply(note, &system, &t!("prompt.dailyData", facts = facts()), &[]);
 }
 
 #[cfg(test)]

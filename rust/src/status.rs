@@ -382,10 +382,7 @@ fn claude_status(input: &str) -> Result<String, String> {
     let input: Value = serde_json::from_str(input).map_err(|e| format!("claude-status: {e}"))?;
     let model = text(&input["model"]["display_name"]);
     // Before the first reply there is no usage yet.
-    Ok(match input["context_window"]["used_percentage"].as_f64() {
-        Some(used) => format!("{model} · ctx {}%", used.round()),
-        None => model.into(),
-    })
+    Ok(format!("{model} · ctx {}%", input["context_window"]["used_percentage"].as_f64().unwrap_or(0.0).round()))
 }
 
 /// `menu claude-status`
@@ -403,7 +400,7 @@ mod tests {
     fn claude_status_shows_model_and_context() {
         let line = claude_status(r#"{"model":{"display_name":"Opus"},"context_window":{"used_percentage":12.4}}"#);
         assert_eq!(line.unwrap(), "Opus · ctx 12%");
-        assert_eq!(claude_status(r#"{"model":{"display_name":"Opus"}}"#).unwrap(), "Opus");
+        assert_eq!(claude_status(r#"{"model":{"display_name":"Opus"},"context_window":{"used_percentage":null}}"#).unwrap(), "Opus · ctx 0%");
     }
 
     #[test]

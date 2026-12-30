@@ -88,7 +88,7 @@ fn write_review(note: &Path) -> Result<(), String> {
     let attachment = dir.join(format!("{}.diff.txt", note.file_stem().unwrap_or_default().to_string_lossy()));
     std::fs::write(&attachment, if body.is_empty() { t!("eye.noDiff") } else { &body }).map_err(|e| e.to_string())?;
     let report = if session.report.is_empty() { t!("eye.noReport") } else { &session.report };
-    notes::omp(note, t!("prompt.eye"), &t!("prompt.eyeTask", task = session.title, report = report), &[attachment]);
+    notes::reply(note, t!("prompt.eye"), &t!("prompt.eyeTask", task = session.title, report = report), &[attachment]);
     Ok(())
 }
 
