@@ -298,6 +298,10 @@
     "en": "You have no tools. All context is already in the user message; use only that data and make nothing up. Reply with the daily text only, written in English.",
     "id": "Kamu tidak punya tool. Semua konteks sudah dikumpulkan di pesan pengguna; pakai hanya data itu dan jangan mengarang. Balas hanya teks daily-nya, dalam Bahasa Indonesia."
   },
+  "prompt.activity": {
+    "en": "The user is asking about their own work today. Today's data is at the top of the message: answer from it, make nothing up, and if it is empty say nothing was recorded. This replaces the rule about only reading the note. When they want a daily or standup text, follow this format (written for an agent with tools; you have none, use only the data):",
+    "id": "Pengguna menanyakan pekerjaannya hari ini. Data hari ini ada di bagian atas pesan: jawab dari situ, jangan mengarang, dan kalau kosong bilang belum ada yang tercatat. Ini menggantikan aturan hanya membaca note. Kalau dia minta teks daily atau standup, ikuti format berikut (ditulis untuk agent yang punya tool; kamu tidak punya, pakai data itu saja):"
+  },
   "prompt.dailyData": {
     "en": "Today's data:\n{facts}",
     "id": "Data hari ini:\n{facts}"

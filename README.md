@@ -25,6 +25,7 @@ The **Changes** menu. Screenshots use sample projects.
 - **Needs you**, at the top of **Worker**: agents waiting for a permission or an answer, and agents with words typed but not sent. A click jumps to the pane; the menu never presses a key or answers. Unsent text is detected for `claude`, `omp` and `agy` only, by the colors of their input box; on a screen without colors, and for other harnesses, only the waiting state is shown.
 - **Auto report** (on by default, off in Settings): when an agent finishes a turn that left a commit, a changed file or a `*.result.md` in `%APPDATA%\herdr\middle-earth\handoff`, a three-line note lands in the Inbox: what got done, what was not tested, and the commit and branch. It is read from git and that file, without calling a model and without copying the agent's screen. One note per turn. Agents that share a folder can show up in each other's note.
 - **Second pair of eyes** (off by default, spends model quota): another run checks an agent's report against its diff and puts the verdict in the Inbox.
+- **Ask about your day** in an Inbox note ("what did I do today", "daily hari ini gua ngapain"): Gandalf answers from the same data **Write daily** uses, in your daily format. Only a note that asks this sends that data to the model; its follow-ups do too.
 - A Windows Terminal profile with a backdrop.
 - A pixel icon for every character and place in the sidebar, through an icon font built at install time. Outside Windows Terminal the icons show as boxes; switch to emoji in the Settings menu.
 - A menu on the right:

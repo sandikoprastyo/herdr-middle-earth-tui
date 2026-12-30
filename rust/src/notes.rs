@@ -243,7 +243,14 @@ pub fn answer(file: &Path) {
     if !data::config().vpn_script.is_empty() {
         system += t!("prompt.vpnRule");
     }
-    reply(file, &system, &t!("prompt.note", history = history), &note.attachments);
+    let mut prompt = t!("prompt.note", history = history);
+    // Every turn counts, so a follow-up such as "shorter" still has the data.
+    if note.turns.iter().any(|t| t.who == "Lu" && crate::work::asks_activity(&t.text)) {
+        let (rules, facts) = crate::work::activity();
+        system = format!("{system}\n\n{rules}");
+        prompt = format!("{facts}\n\n{prompt}");
+    }
+    reply(file, &system, &prompt, &note.attachments);
 }
 
 #[cfg(test)]

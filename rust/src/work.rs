@@ -437,18 +437,43 @@ fn facts() -> String {
     serde_json::to_string_pretty(&all).unwrap_or_default()
 }
 
+/// A personal daily skill wins over the bundled format.
+fn daily_format() -> String {
+    let skill = data::home().join(".omp").join("agent").join("skills").join("daily").join("SKILL.md");
+    std::fs::read_to_string(skill).unwrap_or_else(|_| t!("prompt.daily").into())
+}
+
 /// `menu daily <note>`: writes the daily update as Gandalf's reply in that note.
 pub fn daily(note: &Path) {
-    // A personal daily skill wins over the bundled format.
-    let skill = data::home().join(".omp").join("agent").join("skills").join("daily").join("SKILL.md");
-    let format = std::fs::read_to_string(skill).unwrap_or_else(|_| t!("prompt.daily").into());
     // The rules come last, so the chosen language holds whatever the skill is written in.
-    let system = format!("{format}\n\n{}", t!("prompt.dailyRules"));
+    let system = format!("{}\n\n{}", daily_format(), t!("prompt.dailyRules"));
     notes::reply(note, &system, &t!("prompt.dailyData", facts = facts()), &[]);
+}
+
+/// Whether a note asks what the user did today. Only such notes send today's data to the model.
+pub fn asks_activity(text: &str) -> bool {
+    Regex::new(r"(?is)\b(daily update|daily (hari ini|gua|gue|saya|aku|ku)|stand[- ]?up)\b|\b(buat(in|kan)?|bikin(in)?|write|my) daily(\s+(dong|gua|gue|saya|aku|ku|ya|update|report|hari ini)\b|\s*[?!.]*\s*$)|\b(hari ini|today)\b.{0,40}\b(ngapain|ngerjain|dikerjain|kerjain|did i|have i done)\b|\b(ngapain|ngerjain|dikerjain|kerjain|what did i|what have i)\b.{0,40}\b(hari ini|today)\b")
+        .expect("pattern")
+        .is_match(text)
+}
+
+/// For such a note: the rules to add to the system prompt, and today's data.
+pub fn activity() -> (String, String) {
+    let rules = format!("{}\n\n{}", t!("prompt.activity"), daily_format());
+    (rules, t!("prompt.dailyData", facts = facts()))
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_questions_about_today_send_activity_data() {
+        for asked in ["daily hari ini gua ngapain", "Hari ini gua ngapain aja?", "buatin daily dong", "what did I do today", "bahan standup", "ngerjain apa gua hari ini"] {
+            assert!(super::asks_activity(asked), "{asked}");
+        }
+        for other in ["ide fitur buat daily limit kuota", "cuaca hari ini bagus", "today is a good day to refactor", "gimana cara kerja cache?"] {
+            assert!(!super::asks_activity(other), "{other}");
+        }
+    }
     use super::*;
 
     /// A committed repo in a fresh temp folder.
