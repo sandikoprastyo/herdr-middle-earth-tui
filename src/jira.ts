@@ -2,6 +2,7 @@
 // Cloud (email + API token) and Server/Data Center (personal access token, no email).
 import type { Task } from "./types.ts";
 import * as config from "./config.ts";
+import { t } from "./i18n.ts";
 
 const MAX_PAGES = 5;
 const FIELDS = "summary,status,priority,project,duedate,resolutiondate,updated";
@@ -12,11 +13,11 @@ const TYPES: Record<string, string> = { new: "open", indeterminate: "custom", do
 function connection() {
   const { jiraUrl, jiraEmail } = config.load();
   const base = jiraUrl.replace(/\/+$/, "");
-  if (!base) throw Object.assign(new Error("URL Jira belum diisi. Atur di menu Setting."), { setup: true });
+  if (!base) throw Object.assign(new Error(t("jira.noUrl")), { setup: true });
   // The token travels in a header, so never send it over plain HTTP.
-  if (!/^https:\/\//i.test(base)) throw Object.assign(new Error("URL Jira harus diawali https://"), { setup: true });
+  if (!/^https:\/\//i.test(base)) throw Object.assign(new Error(t("jira.https")), { setup: true });
   const token = config.secret("JIRA_API_TOKEN");
-  if (!token) throw new Error(`Token Jira belum ada. Isi JIRA_API_TOKEN=... di ${config.ENV_FILE}`);
+  if (!token) throw new Error(t("jira.noToken", { file: config.ENV_FILE }));
   return {
     base,
     cloud: Boolean(jiraEmail),
@@ -29,12 +30,12 @@ async function get({ base, authorization }: ReturnType<typeof connection>, endpo
   try {
     response = await fetch(`${base}${endpoint}`, { headers: { Authorization: authorization, Accept: "application/json" }, signal: AbortSignal.timeout(20_000) });
   } catch {
-    throw Object.assign(new Error("Jira tidak terjangkau. Cek jaringan atau VPN, lalu muat ulang."), { offline: true });
+    throw Object.assign(new Error(t("jira.unreachable")), { offline: true });
   }
   if (response.status === 401 || response.status === 403) {
-    throw new Error(`Jira menolak akses (HTTP ${response.status}). Cek email dan JIRA_API_TOKEN di ${config.ENV_FILE}`);
+    throw new Error(t("jira.denied", { status: response.status, file: config.ENV_FILE }));
   }
-  if (!response.ok) throw new Error(`Jira gagal: HTTP ${response.status}`);
+  if (!response.ok) throw new Error(t("jira.failed", { status: response.status }));
   return response.json();
 }
 

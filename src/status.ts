@@ -9,6 +9,7 @@ import path from "node:path";
 import { DATA, readJson } from "./config.ts";
 import * as lore from "./lore.ts";
 import { icon } from "./icons.ts";
+import { t, type Key } from "./i18n.ts";
 
 const STATE = path.join(DATA, "state.json");
 const USAGE = path.join(DATA, "usage.json");
@@ -18,8 +19,8 @@ const USAGE_EVERY_MS = 5 * 60_000;
 // Gandalf answers the Inbox, so no ordinary agent takes his name.
 const HEROES = Object.fromEntries(lore.HEROES.filter((h) => h.key !== "gandalf" && !h.reserved).map((h) => [h.name, h]));
 const REALMS = lore.REALMS.map((r) => `${icon(r)} ${r.name}`);
-const JOURNEY: [number, string][] = [[60, "Into Mordor"], [30, "Into the Wild"], [10, "Far from home"], [0, "On the road"]];
-const STATUS: Record<string, string> = { idle: "Resting", blocked: "Awaits counsel", done: "Returned", unknown: "Lost" };
+const JOURNEY: [number, Key][] = [[60, "status.mordor"], [30, "status.wild"], [10, "status.far"], [0, "status.road"]];
+const STATUS: Record<string, Key> = { idle: "status.idle", blocked: "status.blocked", done: "status.done", unknown: "status.unknown" };
 
 interface Member {
   hero: string;
@@ -85,9 +86,9 @@ async function updateAgent(agent: Agent, member: Member, since: number) {
   const rare = member.rare && Boolean(hero.rare);
   const name = `${icon(hero, rare)} ${rare ? hero.rare : member.hero}`;
   const minutes = (Date.now() - since) / 60_000;
-  const status = agent.agent_status === "working"
+  const status = t(agent.agent_status === "working"
     ? JOURNEY.find(([from]) => minutes >= from)![1]
-    : STATUS[agent.agent_status] ?? STATUS.unknown;
+    : STATUS[agent.agent_status] ?? STATUS.unknown);
   const { model, ctx } = parseScreen(await herdr("pane", "read", agent.pane_id, "--source", "visible"));
 
   // The program running the hero: omp, claude, codex, ...
@@ -147,13 +148,9 @@ async function main() {
   }
 
   const count = (s: string) => agents.filter((a) => a.agent_status === s).length;
-  const parts = ([
-    [count("blocked"), "awaiting counsel"],
-    [count("done"), "returned"],
-    [count("working"), "on the road"],
-    [count("idle"), "resting"],
-  ] as [number, string][]).filter(([n]) => n).map(([n, label]) => `${n} ${label}`);
-  console.log([parts.join(" · ") || "The road is quiet", usage.text].filter(Boolean).join("  |  "));
+  const parts = (["blocked", "done", "working", "idle"] as const)
+    .flatMap((s) => (count(s) ? [t(`line.${s}`, { count: count(s) })] : []));
+  console.log([parts.join(" · ") || t("line.quiet"), usage.text].filter(Boolean).join("  |  "));
 }
 
 function refreshUsage() {

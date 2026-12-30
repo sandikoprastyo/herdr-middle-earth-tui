@@ -1,6 +1,7 @@
 // One wiki page in its own tab: pixel art drawn with half blocks, then the story.
 // `node wiki.ts <key> [rare]`, or HME_WIKI=<key> and HME_RARE=1.
 import { page } from "./wikipage.ts";
+import { t, language } from "./i18n.ts";
 
 const key = process.argv[2] ?? process.env.HME_WIKI ?? "";
 const rare = process.argv[3] === "rare" || process.env.HME_RARE === "1";
@@ -17,7 +18,7 @@ function draw() {
   scroll = Math.max(0, Math.min(scroll, lines.length - (height - 1)));
   const visible = lines.slice(scroll, scroll + height - 1);
   while (visible.length < height - 1) visible.push("");
-  visible.push(paint(DIM, "  [ Tutup ]   q tutup · scroll / ↑↓ geser".slice(0, width - 1)));
+  visible.push(paint(DIM, t("wiki.footer").slice(0, width - 1)));
   process.stdout.write(`${ESC}H${visible.map((l) => `${l}${ESC}K`).join("\r\n")}`);
 }
 
@@ -47,3 +48,11 @@ process.stdin.on("data", (data: string) => {
 });
 process.stdout.on("resize", draw);
 draw();
+// The menu may change the language while the page is open.
+let spoken = language();
+setInterval(() => {
+  if (spoken !== language()) {
+    spoken = language();
+    draw();
+  }
+}, 1000);

@@ -3,6 +3,7 @@ import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { t } from "./i18n.ts";
 
 const DATA = path.join(process.env.APPDATA!, "herdr", "middle-earth");
 const FILE = path.join(DATA, "config.json");
@@ -12,6 +13,7 @@ const ENV_FILES = [ENV_FILE, path.join(os.homedir(), ".omp", "agent", ".env")];
 const ZED = path.join(process.env.LOCALAPPDATA ?? "", "Programs", "Zed", "bin", "zed.exe");
 
 const DEFAULTS = {
+  language: "en", // "en" | "id"
   workspace: path.join(os.homedir(), "Documents"), // scanned for git repos
   forge: "", // "gh" | "glab" | "none"; empty until chosen
   gitlabHost: "", // empty = glab's default host
@@ -79,7 +81,7 @@ function pick({ title, filter = "", folder = false }: { title: string; filter?: 
   const script = `Add-Type -AssemblyName System.Windows.Forms; ${dialog}; $top = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }; if ($d.ShowDialog($top) -eq 'OK') { [Console]::OutputEncoding = [Text.Encoding]::UTF8; $d.$path }`;
   return new Promise((resolve, reject) => {
     execFile("powershell", ["-NoProfile", "-STA", "-Command", script], { encoding: "utf8" },
-      (error, stdout) => (error ? reject(new Error("Jendela pilih gagal dibuka.")) : resolve(stdout.trim())));
+      (error, stdout) => (error ? reject(new Error(t("common.dialogFailed"))) : resolve(stdout.trim())));
   });
 }
 

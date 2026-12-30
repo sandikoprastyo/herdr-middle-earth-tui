@@ -2,6 +2,7 @@
 //! sidebar tokens and prints the status line. Same state.json and usage.json as src/status.ts.
 use crate::data::{self, Entry};
 use crate::herdr::{self, list, text};
+use crate::text::{at, fill, index};
 use regex_lite::Regex;
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
@@ -13,6 +14,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const USAGE_EVERY_MS: u64 = 5 * 60_000;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// The parts of the status line: an agent status and its text.
+const LINE: [(&str, usize); 4] = [("blocked", index("line.blocked")), ("done", index("line.done")), ("working", index("line.working")), ("idle", index("line.idle"))];
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
@@ -78,10 +81,10 @@ fn bar(pct: u32) -> String {
 
 fn journey(minutes: f64) -> &'static str {
     match minutes {
-        m if m >= 60.0 => "Into Mordor",
-        m if m >= 30.0 => "Into the Wild",
-        m if m >= 10.0 => "Far from home",
-        _ => "On the road",
+        m if m >= 60.0 => t!("status.mordor"),
+        m if m >= 30.0 => t!("status.wild"),
+        m if m >= 10.0 => t!("status.far"),
+        _ => t!("status.road"),
     }
 }
 
@@ -95,10 +98,10 @@ fn update_agent(agent: &Value, member: &Value, pixels: bool) -> Result<(), Strin
     let minutes = now().saturating_sub(member["since"].as_u64().unwrap_or(0)) as f64 / 60_000.0;
     let status = match state {
         "working" => journey(minutes),
-        "idle" => "Resting",
-        "blocked" => "Awaits counsel",
-        "done" => "Returned",
-        _ => "Lost",
+        "idle" => t!("status.idle"),
+        "blocked" => t!("status.blocked"),
+        "done" => t!("status.done"),
+        _ => t!("status.unknown"),
     };
     let pane = text(&agent["pane_id"]);
     let (model, ctx) = parse_screen(&herdr::screen(pane)?);
@@ -220,11 +223,11 @@ pub fn run() -> Result<(), String> {
     }
 
     let count = |s: &str| agents.iter().filter(|a| text(&a["agent_status"]) == s).count();
-    let parts: Vec<String> = [("blocked", "awaiting counsel"), ("done", "returned"), ("working", "on the road"), ("idle", "resting")]
+    let parts: Vec<String> = LINE
         .iter()
-        .filter_map(|(status, label)| Some(count(status)).filter(|n| *n > 0).map(|n| format!("{n} {label}")))
+        .filter_map(|&(status, key)| Some(count(status)).filter(|n| *n > 0).map(|n| fill(at(key), &[("count", &n)])))
         .collect();
-    let road = if parts.is_empty() { "The road is quiet".into() } else { parts.join(" · ") };
+    let road = if parts.is_empty() { t!("line.quiet").into() } else { parts.join(" · ") };
     let line: Vec<&str> = [road.as_str(), text(&usage["text"])].into_iter().filter(|s| !s.is_empty()).collect();
     println!("{}", line.join("  |  "));
     Ok(())
@@ -259,13 +262,13 @@ pub fn refresh_usage() -> Result<(), String> {
     while child.try_wait().map_err(|e| e.to_string())?.is_none() {
         if started.elapsed() > Duration::from_secs(60) {
             let _ = child.kill();
-            return Err("claude tidak menjawab".into());
+            return Err(t!("usage.timeout").into());
         }
         std::thread::sleep(Duration::from_millis(100));
     }
     let reply = data::read_json(&out_file);
     let _ = std::fs::remove_file(&out_file);
-    let result = reply.ok_or("jawaban claude tidak terbaca")?;
+    let result = reply.ok_or(t!("usage.unreadable"))?;
     let report = text(&result["result"]);
     let used = |label: &str| {
         let line = report.split('\n').find(|l| l.starts_with(label))?;

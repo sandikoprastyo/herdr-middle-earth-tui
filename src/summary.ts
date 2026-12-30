@@ -10,11 +10,12 @@ import { tracker } from "./tracker.ts";
 import forge from "./forge.ts";
 import * as config from "./config.ts";
 import * as notes from "./gandalf.ts";
+import { t, locale } from "./i18n.ts";
 
 const run = promisify(execFile);
 const SESSIONS = path.join(os.homedir(), ".omp", "agent", "sessions");
-// A personal daily skill wins over the bundled format.
-const SKILLS = [path.join(os.homedir(), ".omp", "agent", "skills", "daily", "SKILL.md"), path.join(import.meta.dirname, "daily.md")];
+// A personal daily skill wins over the bundled format (prompt.daily in text.json).
+const SKILL = path.join(os.homedir(), ".omp", "agent", "skills", "daily", "SKILL.md");
 const WEEK_MS = 7 * 24 * 60 * 60_000;
 
 const midnight = () => new Date().setHours(0, 0, 0, 0);
@@ -54,16 +55,16 @@ async function taskStats() {
   if (!source) return null;
   const tasks = await source.client.myTasks();
   const today = midnight();
-  const finished = (t: Task) => t.status.type === "done" || t.status.type === "closed";
-  const open = tasks.filter((t) => !finished(t));
+  const finished = (task: Task) => task.status.type === "done" || task.status.type === "closed";
+  const open = tasks.filter((task) => !finished(task));
   const statuses = new Map<string, number>();
-  for (const t of open) statuses.set(t.status.status.toUpperCase(), (statuses.get(t.status.status.toUpperCase()) ?? 0) + 1);
+  for (const { status } of open) statuses.set(status.status.toUpperCase(), (statuses.get(status.status.toUpperCase()) ?? 0) + 1);
   return {
     source: source.name,
     statuses: [...statuses],
-    dueSoon: open.filter((t) => t.due_date && Number(t.due_date) < today + WEEK_MS).length,
-    doneToday: tasks.filter((t) => finished(t) && Number(t.date_done ?? t.date_closed) >= today).length,
-    touched: tasks.filter((t) => Number(t.date_updated) >= today),
+    dueSoon: open.filter((task) => task.due_date && Number(task.due_date) < today + WEEK_MS).length,
+    doneToday: tasks.filter((task) => finished(task) && Number(task.date_done ?? task.date_closed) >= today).length,
+    touched: tasks.filter((task) => Number(task.date_updated) >= today),
   };
 }
 
@@ -123,10 +124,10 @@ async function facts() {
   const prefix = config.load().ticketPrefix.toUpperCase().replace(/[^A-Z0-9]/g, "");
   const keys = prefix ? [...new Set([...text.matchAll(new RegExp(`${prefix}[-_ ]?(\\d+)`, "gi"))].map((m) => `${prefix}-${m[1]}`))] : [];
   return JSON.stringify({
-    tanggal: new Date().toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric" }),
-    nama: (await run("git", ["config", "--global", "user.name"], { windowsHide: true }).catch(() => ({ stdout: "Saya" }))).stdout.trim(),
+    tanggal: new Date().toLocaleDateString(locale(), { day: "numeric", month: "short", year: "numeric" }),
+    nama: (await run("git", ["config", "--global", "user.name"], { windowsHide: true }).catch(() => ({ stdout: t("daily.me") }))).stdout.trim(),
     repo_aktif: active,
-    task_berubah_hari_ini: (tasks.value?.touched ?? []).map((t) => `${t.name} [${t.status.status}]`),
+    task_berubah_hari_ini: (tasks.value?.touched ?? []).map((task) => `${task.name} [${task.status.status}]`),
     mr_dibuat_hari_ini: (created.value ?? []).map((m) => `${m.ref} ${m.title} [${m.state}]`),
     judul_sesi_agent_hari_ini: sessionTitles(),
     catatan_vault: vaultNotes(keys),
@@ -138,8 +139,10 @@ async function daily(file: string) {
   let prompt = "";
   let system = "";
   try {
-    system = `${fs.readFileSync(SKILLS.find((f) => fs.existsSync(f))!, "utf8")}\n\nKamu tidak punya tool. Semua konteks sudah dikumpulkan di pesan pengguna; pakai hanya data itu dan jangan mengarang. Balas hanya teks daily-nya.`;
-    prompt = `Data hari ini:\n${await facts()}`;
+    const format = fs.existsSync(SKILL) ? fs.readFileSync(SKILL, "utf8") : t("prompt.daily");
+    // The rules come last, so the chosen language holds whatever the skill is written in.
+    system = `${format}\n\n${t("prompt.dailyRules")}`;
+    prompt = t("prompt.dailyData", { facts: await facts() });
   } catch (error) {
     return notes.fail(file, (error as Failure).message);
   }

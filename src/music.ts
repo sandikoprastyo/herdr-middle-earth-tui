@@ -4,12 +4,13 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import * as config from "./config.ts";
+import { t, language } from "./i18n.ts";
 import songs from "./songs.json" with { type: "json" };
 
 const DIR = path.join(config.DATA, "music");
 const STATE = path.join(config.DATA, "music.json");
 const TYPES = ["mp3", "wav", "m4a", "wma"];
-const BUILT_IN: Record<string, string> = Object.fromEntries(songs.builtIn);
+const BUILT_IN = new Map(songs.builtIn.map((song) => [song.file, song]));
 
 // The film's best-known songs are copyrighted: they are only opened from a licensed source, in the browser.
 // Ids of the uploads by the artists' own channels; a watch page starts playing by itself.
@@ -206,14 +207,14 @@ function set(patch: Partial<ReturnType<typeof state>>) {
 function tracks() {
   let files: string[] = [];
   try { files = fs.readdirSync(DIR).filter((f) => TYPES.includes(path.extname(f).slice(1).toLowerCase())); } catch {}
-  const order = Object.keys(BUILT_IN);
+  const order = [...BUILT_IN.keys()];
   files.sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99) || a.localeCompare(b));
-  return files.map((file) => ({ file, name: BUILT_IN[file] ?? path.parse(file).name }));
+  return files.map((file) => ({ file, name: BUILT_IN.get(file)?.[language()] ?? path.parse(file).name }));
 }
 
 function add(source: string) {
   const file = path.basename(source);
-  if (!TYPES.includes(path.extname(file).slice(1).toLowerCase())) throw new Error(`Format yang bisa diputar: ${TYPES.join(", ")}.`);
+  if (!TYPES.includes(path.extname(file).slice(1).toLowerCase())) throw new Error(t("music.formats", { types: TYPES.join(", ") }));
   fs.mkdirSync(DIR, { recursive: true });
   fs.copyFileSync(source, path.join(DIR, file));
   return file;

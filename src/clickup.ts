@@ -1,12 +1,13 @@
 // ClickUp tasks assigned to me. The personal token (pk_...) is read on every load.
 import type { Task } from "./types.ts";
 import * as config from "./config.ts";
+import { t } from "./i18n.ts";
 
 const MAX_PAGES = 5;
 
 function token() {
   const value = config.secret("CLICKUP_API_KEY");
-  if (!value?.startsWith("pk_")) throw new Error(`Token ClickUp belum ada. Isi CLICKUP_API_KEY=pk_... di ${config.ENV_FILE}`);
+  if (!value?.startsWith("pk_")) throw new Error(t("clickup.noToken", { file: config.ENV_FILE }));
   return value;
 }
 
@@ -15,10 +16,10 @@ async function get(endpoint: string, key: string): Promise<any> {
   try {
     response = await fetch(`https://api.clickup.com/api/v2${endpoint}`, { headers: { Authorization: key }, signal: AbortSignal.timeout(20_000) });
   } catch {
-    throw new Error("ClickUp tidak terjangkau. Cek koneksi internet.");
+    throw new Error(t("clickup.unreachable"));
   }
-  if (response.status === 401) throw new Error(`Token ClickUp ditolak. Buat token baru di ClickUp (Settings > Apps), lalu ganti CLICKUP_API_KEY di ${config.ENV_FILE}`);
-  if (!response.ok) throw new Error(`ClickUp gagal: HTTP ${response.status}`);
+  if (response.status === 401) throw new Error(t("clickup.denied", { file: config.ENV_FILE }));
+  if (!response.ok) throw new Error(t("clickup.failed", { status: response.status }));
   return response.json();
 }
 

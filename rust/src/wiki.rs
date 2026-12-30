@@ -1,9 +1,9 @@
 //! Wiki pages: pixel art drawn with half blocks, facts, then the story; and the page's own tab.
-use crate::console;
 use crate::data::{self, Entry};
+use crate::{console, text};
 use regex_lite::Regex;
 use std::sync::mpsc::channel;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 include!(concat!(env!("OUT_DIR"), "/sprites.rs"));
 
@@ -81,7 +81,8 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 }
 
 pub fn page(key: &str, rare: bool, width: usize, pixels: bool) -> Vec<String> {
-    let Some(entry) = data::find(key) else { return vec![String::new(), format!("  Halaman wiki tidak ditemukan: {key}")] };
+    let Some(entry) = data::find(key) else { return vec![String::new(), format!("  {}", t!("wiki.notFound", key = key))] };
+    let words = entry.text();
     let hero: Option<&Entry> = data::heroes().iter().find(|h| h.key == key);
     let rare_name = hero.and_then(|h| h.rare.as_deref());
     let name = rare_name.filter(|_| rare).unwrap_or(&entry.name);
@@ -92,9 +93,9 @@ pub fn page(key: &str, rare: bool, width: usize, pixels: bool) -> Vec<String> {
     let body_width = width.saturating_sub(4).min(76);
 
     let mut head = vec![paint(ACCENT, &format!("{}  {}", data::icon(entry, hero.is_some() && rare, pixels), name.to_uppercase()))];
-    head.extend(wrap(&entry.title, text_width).iter().map(|l| paint(DIM, l)));
+    head.extend(wrap(&words.title, text_width).iter().map(|l| paint(DIM, l)));
     head.push(String::new());
-    for (label, value) in &entry.facts {
+    for (label, value) in &words.facts {
         for (i, part) in wrap(value, text_width.saturating_sub(15)).iter().enumerate() {
             head.push(format!("{} {part}", paint(DIM, &format!("{:<14}", if i == 0 { label.as_str() } else { "" }))));
         }
@@ -113,13 +114,13 @@ pub fn page(key: &str, rare: bool, width: usize, pixels: bool) -> Vec<String> {
     }
     out.push(String::new());
     out.push(format!("  {}", paint(DIM, &"─".repeat(body_width))));
-    for paragraph in &entry.story {
+    for paragraph in &words.story {
         out.push(String::new());
         out.extend(wrap(paragraph, body_width).iter().map(|l| format!("  {l}")));
     }
     if let Some(rare_name) = rare_name.filter(|_| !rare) {
         out.push(String::new());
-        out.push(format!("  {}", paint(DIM, &format!("Edisi langka: {rare_name}"))));
+        out.push(format!("  {}", paint(DIM, &t!("wiki.rareEdition", name = rare_name))));
     }
     out.push(String::new());
     out
@@ -140,7 +141,7 @@ impl Tab {
         self.scroll = self.scroll.min(lines.len().saturating_sub(visible));
         let mut shown: Vec<String> = lines.into_iter().skip(self.scroll).take(visible).collect();
         shown.resize(visible, String::new());
-        let footer: String = "  [ Tutup ]   q tutup · scroll / ↑↓ geser".chars().take(width.saturating_sub(1)).collect();
+        let footer: String = t!("wiki.footer").chars().take(width.saturating_sub(1)).collect();
         shown.push(paint(DIM, &footer));
         let body: Vec<String> = shown.iter().map(|l| format!("{l}\x1b[K")).collect();
         console::write(&format!("\x1b[H{}", body.join("\r\n")));
@@ -174,6 +175,7 @@ pub fn run(key: Option<String>, rare: bool) {
     let mut tab = Tab { key, rare, scroll: 0, size: console::size().unwrap_or((80, 24)) };
     tab.draw();
     let mouse = Regex::new(r"\x1b\[<(\d+);(\d+);(\d+)([Mm])").expect("pattern");
+    let mut looked = Instant::now();
     loop {
         match inbox.recv_timeout(Duration::from_millis(200)) {
             Ok(data) if mouse.is_match(&data) => {
@@ -201,6 +203,13 @@ pub fn run(key: Option<String>, rare: bool) {
             tab.size = size;
             tab.draw();
         }
+        // The menu may have changed the language; looking once a second is plenty.
+        if looked.elapsed() >= Duration::from_secs(1) {
+            looked = Instant::now();
+            if text::reload() {
+                tab.draw();
+            }
+        }
     }
 }
 
@@ -210,6 +219,8 @@ mod tests {
     #[test]
     fn draws_pages_like_wikipage_ts() {
         let Ok(file) = std::env::var("PAGE_CASES") else { return };
+        // The language the cases were made in: "en" (default) or "id".
+        crate::text::set(usize::from(std::env::var("PAGE_LANG").is_ok_and(|v| v == "id")));
         let cases = crate::data::read_json(std::path::Path::new(&file)).expect("cases");
         for case in cases.as_array().expect("list") {
             let (key, rare, width) = (case[0].as_str().unwrap(), case[1].as_bool().unwrap(), case[2].as_u64().unwrap() as usize);

@@ -1,5 +1,6 @@
 //! The clickable rail: folded it is a column of items; a click widens it into a panel.
 use crate::herdr::{self, layout_of, list, text};
+use crate::text::{self, index};
 use crate::{console, data, music, wiki, worker};
 use serde_json::json;
 use std::collections::HashMap;
@@ -7,9 +8,11 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const ITEMS: [(&str, &str); 11] = [
-    ("◈", "Inbox"), ("⑂", "PR"), ("◎", "Issue"), ("▦", "Kanban"), ("▥", "Ringkasan"), ("▤", "Files"),
-    ("±", "Changes"), ("☻", "Worker"), ("❖", "Wiki"), ("♪", "Musik"), ("⚙", "Setting"),
+/// Icon and name of each view.
+const ITEMS: [(&str, usize); 11] = [
+    ("◈", index("menu.inbox")), ("⑂", index("menu.pr")), ("◎", index("menu.issue")), ("▦", index("menu.kanban")),
+    ("▥", index("menu.summary")), ("▤", index("menu.files")), ("±", index("menu.changes")), ("☻", index("menu.worker")),
+    ("❖", index("menu.wiki")), ("♪", index("menu.music")), ("⚙", index("menu.setting")),
 ];
 const WORKER: usize = 7;
 const WIKI: usize = 8;
@@ -141,7 +144,7 @@ fn open_wiki(pane: &str, key: &str, rare: bool) -> Result<(), String> {
         "plugin", "pane", "open", "--plugin", &plugin, "--entrypoint", "wiki", "--placement", "tab",
         "--workspace", text(&layout["workspace_id"]), "--env", &which, "--env", &edition, "--focus",
     ])?;
-    let entry = data::find(key).ok_or("halaman tidak ada")?;
+    let entry = data::find(key).ok_or_else(|| t!("wiki.notFound", key = key))?;
     let title = entry.rare.as_ref().filter(|_| rare).unwrap_or(&entry.name);
     herdr::run(&["tab", "rename", text(&opened["plugin_pane"]["pane"]["tab_id"]), title]).map(drop)
 }
@@ -202,7 +205,7 @@ impl Ui {
         let pixels = data::pixel_icons();
         let button = |label: &str, act, style| Line { text: format!("[ {label} ]"), style, act: Some(act) };
         if let Some((key, rare)) = self.page {
-            let mut out = vec![button("‹ Semua", Act::WikiBack, DIM), button("Buka di tab", Act::WikiTab(key, rare), DIM)];
+            let mut out = vec![button(t!("common.back"), Act::WikiBack, DIM), button(t!("wiki.openTab"), Act::WikiTab(key, rare), DIM)];
             out.extend(wiki::page(key, rare, width, pixels).into_iter().map(|text| line(text, "0")));
             return out;
         }
@@ -210,19 +213,19 @@ impl Ui {
         let mut out = Vec::new();
         let present: Vec<_> = self.present.iter().filter_map(|label| Some((label, data::hero_named(label)?))).collect();
         if !present.is_empty() {
-            out.push(line("AGENT KAMU", ACCENT));
+            out.push(line(t!("wiki.yourAgents"), ACCENT));
             for (label, hero) in present {
                 let rare = hero.rare.as_ref().is_some_and(|r| label.ends_with(r.as_str()));
                 out.push(link(hero, clip(label, width), rare, "1"));
             }
             out.push(Line::default());
         }
-        out.push(line("TOKOH", ACCENT));
+        out.push(line(t!("wiki.characters"), ACCENT));
         for hero in data::heroes() {
             out.push(link(hero, clip(&format!("{} {}", data::icon(hero, false, pixels), hero.name), width), false, "0"));
         }
         out.push(Line::default());
-        out.push(line("TEMPAT (nama space)", ACCENT));
+        out.push(line(t!("wiki.places"), ACCENT));
         for realm in data::realms() {
             out.push(link(realm, clip(&format!("{} {}", data::icon(realm, false, pixels), realm.name), width), false, "0"));
         }
@@ -235,9 +238,9 @@ impl Ui {
         let volume = |step: i64| Act::Set(json!({ "volume": (state.volume + step).clamp(0, 100) }));
         let narrow = width.saturating_sub(4);
         let mut out = vec![
-            button(if state.on { "■ Stop" } else { "▶ Putar" }.into(), Act::Set(json!({ "on": !state.on })), if state.on { WARN } else { GOOD }),
+            button(if state.on { "■ Stop" } else { t!("music.play") }.into(), Act::Set(json!({ "on": !state.on })), if state.on { WARN } else { GOOD }),
             Line::default(),
-            line("LAGU", ACCENT),
+            line(t!("music.songs"), ACCENT),
         ];
         for (file, name) in music::tracks() {
             let picked = file == state.track;
@@ -247,15 +250,15 @@ impl Ui {
         out.extend([
             Line::default(),
             line(format!("VOLUME {}%", state.volume), ACCENT),
-            button("− Pelankan".into(), volume(-10), DIM),
-            button("+ Keraskan".into(), volume(10), DIM),
+            button(t!("music.quieter").into(), volume(-10), DIM),
+            button(t!("music.louder").into(), volume(10), DIM),
             Line::default(),
-            button("+ Tambah lagu sendiri".into(), Act::AddSong, ACCENT),
-            button("Buka folder lagu".into(), Act::OpenSongs, DIM),
+            button(t!("music.add").into(), Act::AddSong, ACCENT),
+            button(t!("music.folder").into(), Act::OpenSongs, DIM),
             Line::default(),
-            line("LAGU FILM (browser)", ACCENT),
+            line(t!("music.film"), ACCENT),
         ]);
-        out.extend(wrap("Video resmi di YouTube. Musik di sini dimatikan; hentikan lagunya dari browser.", width).into_iter().map(|t| line(t, DIM)));
+        out.extend(wrap(t!("music.filmNote"), width).into_iter().map(|row| line(row, DIM)));
         for (title, id) in music::film() {
             out.push(button(clip(&format!("↗ {title}"), narrow), Act::Film(id), DIM));
         }
@@ -268,9 +271,9 @@ impl Ui {
 
     fn worker_lines(&self, width: usize) -> Vec<Line> {
         let workers = match &self.workers {
-            None => return vec![line("Memuat…", DIM)],
+            None => return vec![line(t!("common.loading"), DIM)],
             Some(Err(error)) => return wrap(error, width).into_iter().map(|t| line(t, BAD)).collect(),
-            Some(Ok(workers)) if workers.is_empty() => return vec![line("Belum ada worker.", DIM)],
+            Some(Ok(workers)) if workers.is_empty() => return vec![line(t!("worker.none"), DIM)],
             Some(Ok(workers)) => workers,
         };
         let mut out = Vec::new();
@@ -288,7 +291,7 @@ impl Ui {
             out.push(jump(format!("  {}", w.title), DIM));
             if let Some(hero) = data::hero_named(&w.name) {
                 let rare = hero.rare.as_ref().is_some_and(|r| w.name.ends_with(r.as_str()));
-                out.push(Line { text: "  ❖ Siapa dia?".into(), style: DIM, act: Some(Act::Wiki(&hero.key, rare)) });
+                out.push(Line { text: format!("  {}", t!("worker.who")), style: DIM, act: Some(Act::Wiki(&hero.key, rare)) });
             }
             out.push(Line::default());
         }
@@ -300,9 +303,9 @@ impl Ui {
             WORKER => self.worker_lines(width),
             WIKI => self.wiki_lines(width),
             MUSIC => self.music_lines(width),
-            _ => vec![line("Belum terhubung.", DIM)],
+            _ => vec![line(t!("common.notConnected"), DIM)],
         };
-        let mut out = vec![Line::default(), line(ITEMS[active].1, ACCENT), Line::default()];
+        let mut out = vec![Line::default(), line(text::at(ITEMS[active].1), ACCENT), Line::default()];
         let visible = height.saturating_sub(out.len());
         self.scroll = self.scroll.min(body.len().saturating_sub(visible));
         out.extend(body.into_iter().skip(self.scroll).take(visible));
@@ -310,11 +313,17 @@ impl Ui {
     }
 
     fn draw(&mut self) {
+        // Another language was picked: fetch and word everything afresh.
+        if text::reload() {
+            self.music_error = None;
+            self.workers = None;
+            self.load();
+        }
         let (width, height) = self.size;
         let mut menu = vec![String::new()];
         self.step = if height > ITEMS.len() * 2 { 2 } else { 1 };
         for (i, (icon, name)) in ITEMS.iter().enumerate() {
-            let label = format!("  {icon}  {name}");
+            let label = format!("  {icon}  {}", text::at(*name));
             menu.push(if Some(i) == self.active {
                 paint(&format!("{ACCENT};48;2;46;28;19"), &format!("{label:<w$}", w = FOLDED - 2))
             } else {

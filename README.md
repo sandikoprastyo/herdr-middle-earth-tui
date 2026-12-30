@@ -4,7 +4,7 @@ A Lord of the Rings theme for the terminal version of [Herdr](https://herdr.dev)
 
 Inspired by [herdr-middle-earth](https://github.com/joaovitorwoliveira/herdr-middle-earth) by joaovitorwoliveira, a layout for the Herdr **desktop** app. This project brings the idea to the **TUI** and reuses some of its artwork, sounds and code under the MIT license (see [NOTICE](NOTICE)). It is not affiliated with Herdr or with the original project.
 
-The menu and its messages are in Indonesian.
+The menu speaks **English** (the default) or **Indonesian**: click **⚙ Settings** and pick one under **Language / Bahasa**. It applies at once, to the menu, the sidebar status, the wiki, and the language Gandalf, the daily update and reviews answer in. Character and place names are not translated.
 
 ## Screenshots
 
@@ -20,7 +20,7 @@ The **Changes** menu. Screenshots use sample projects.
 
 - Mordor (dark) and Shire (light) colours, a character name for each agent, a realm name for each space, and notification sounds.
 - A Windows Terminal profile with a backdrop.
-- A pixel icon for every character and place in the sidebar, through an icon font built at install time. Outside Windows Terminal the icons show as boxes; switch to emoji in the Setting menu.
+- A pixel icon for every character and place in the sidebar, through an icon font built at install time. Outside Windows Terminal the icons show as boxes; switch to emoji in the Settings menu.
 - A menu on the right:
 
 | Menu | What it does |
@@ -28,13 +28,13 @@ The **Changes** menu. Screenshots use sample projects.
 | Inbox | Brainstorming notes that Gandalf answers |
 | PR, Issue | From GitHub (`gh`) or GitLab (`glab`) |
 | Kanban | Jira or ClickUp |
-| Ringkasan (summary) | What needs your attention, plus **Buat daily** to write your standup |
+| Summary | What needs your attention, plus **Write daily** to write your standup |
 | Files | PDF, Word, Excel and images for Gandalf to read |
 | Changes | Local changes across your repos, with diffs and review |
 | Worker | Your agents; click one to jump to it |
 | Wiki | Stories of 21 characters and 15 places with pixel art, in the panel or in a new tab |
-| Musik (music) | Six original background loops or your own songs (mp3, wav, m4a, wma). Plays from the first launch; **Stop** is remembered. Pauses while no Herdr window is attached. Links open the official film soundtrack in your browser |
-| Setting | Choose gh/glab, the Kanban source, your project folder and more |
+| Music | Six original background loops or your own songs (mp3, wav, m4a, wma). Plays from the first launch; **Stop** is remembered. Pauses while no Herdr window is attached. Links open the official film soundtrack in your browser |
+| Settings | Choose the language, gh/glab, the Kanban source, your project folder and more |
 
 ## Requirements
 
@@ -87,14 +87,14 @@ Herdr detects many [other agents](https://herdr.dev/tui/docs/agents/) too. The m
 
 ## First-time setup
 
-Open the menu with **Ctrl+Alt+M** (or `Ctrl+B` then `M`) and click **⚙ Setting**:
+Open the menu with **Ctrl+Alt+M** (or `Ctrl+B` then `M`) and click **⚙ Settings**:
 
 1. **PR & Issue:** pick `gh` or `glab`. The connection is checked before it is saved.
 2. **Kanban:** Jira, ClickUp, or none. Jira Cloud needs a URL, email and API token. Jira Server/Data Center needs only a URL and a personal access token.
-3. **Folder project:** the folder that holds your git repos.
+3. **Project folder:** the folder that holds your git repos.
 4. Optional: ticket prefix, notes folder, VPN script, editor.
 
-Tokens go in `%APPDATA%\herdr\middle-earth\.env` (the **Buka file token** button in Setting opens it), never in the panel:
+Tokens go in `%APPDATA%\herdr\middle-earth\.env` (the **Open token file** button in Settings opens it), never in the panel:
 
 ```
 CLICKUP_API_KEY=pk_...
@@ -104,7 +104,7 @@ JIRA_API_TOKEN=...
 ## Data and privacy
 
 - All settings, notes and uploaded files live in `%APPDATA%\herdr\middle-earth`, outside this repo.
-- Inbox, Files, Buat daily and review **send their content to the model** that `omp` uses. Do not include confidential data without permission. Review skips files such as `.env` and keys, but secrets written inside code are still sent.
+- Inbox, Files, Write daily and review **send their content to the model** that `omp` uses. Do not include confidential data without permission. Review skips files such as `.env` and keys, but secrets written inside code are still sent.
 - The VPN script runs only after you confirm in the menu and accept the Administrator prompt.
 
 ## Uninstall
@@ -123,6 +123,8 @@ All code is in `install.ts` and `src/*.ts`. Check the types before committing:
 pnpm install
 pnpm typecheck
 ```
+
+Text people see goes in `src/text.json`, one key with both languages; the wiki's text is in `src/lore.json`. The TypeScript and Rust menus read the same files, so a missing key or language fails `pnpm typecheck` or `cargo build`.
 
 ## Credits and disclaimer
 

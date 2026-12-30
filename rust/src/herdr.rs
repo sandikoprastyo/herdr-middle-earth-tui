@@ -15,15 +15,15 @@ pub fn run(args: &[&str]) -> Result<String, String> {
         .stdin(Stdio::null()) // the child must not eat our console input
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .map_err(|e| format!("herdr gagal dijalankan: {e}"))?;
+        .map_err(|e| t!("herdr.spawnFailed", error = e))?;
     if !out.status.success() {
-        return Err(format!("herdr {} gagal: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(t!("herdr.failed", command = args.join(" "), error = String::from_utf8_lossy(&out.stderr).trim()));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 pub fn api(args: &[&str]) -> Result<Value, String> {
-    let mut reply: Value = serde_json::from_str(&run(args)?).map_err(|e| format!("jawaban herdr tidak terbaca: {e}"))?;
+    let mut reply: Value = serde_json::from_str(&run(args)?).map_err(|e| t!("herdr.unreadable", error = e))?;
     Ok(reply["result"].take())
 }
 
@@ -53,9 +53,9 @@ fn request(mut pipe: std::fs::File, method: &str, params: Value) -> Result<Value
     pipe.write_all(line.as_bytes()).map_err(|e| format!("herdr {method}: {e}"))?;
     let mut reply = String::new();
     BufReader::new(pipe).read_line(&mut reply).map_err(|e| format!("herdr {method}: {e}"))?;
-    let mut reply: Value = serde_json::from_str(&reply).map_err(|e| format!("jawaban herdr tidak terbaca: {e}"))?;
+    let mut reply: Value = serde_json::from_str(&reply).map_err(|e| t!("herdr.unreadable", error = e))?;
     match reply["error"]["message"].as_str() {
-        Some(message) => Err(format!("herdr {method} gagal: {message}")),
+        Some(message) => Err(t!("herdr.failed", command = method, error = message)),
         None => Ok(reply["result"].take()),
     }
 }
@@ -123,7 +123,7 @@ pub fn open_rail() -> Result<(), String> {
             let r = &p["rect"];
             (r["x"].as_i64().unwrap_or(0) + r["width"].as_i64().unwrap_or(0), r["height"].as_i64().unwrap_or(0))
         })
-        .ok_or("tab tanpa pane")?;
+        .ok_or(t!("herdr.noPane"))?;
     let plugin = std::env::var("HERDR_PLUGIN_ID").unwrap_or_else(|_| "middle-earth".into());
     let opened = api(&[
         "plugin", "pane", "open", "--plugin", &plugin, "--entrypoint", "rail", "--placement", "split",

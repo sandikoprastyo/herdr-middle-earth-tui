@@ -1,6 +1,7 @@
 // The Setting panel: every per-machine choice, checked before it is saved.
 import type { Failure, Line } from "./types.ts";
 import * as config from "./config.ts";
+import { t, language } from "./i18n.ts";
 import forge from "./forge.ts";
 import { TRACKERS } from "./tracker.ts";
 
@@ -33,9 +34,9 @@ export default function settings(ui: Ui) {
 
   // Test a connection first, then let the person decide whether to keep the choice.
   function confirm(title: string, patch: Partial<config.Config>, test: () => Promise<string>) {
-    const check: NonNullable<typeof pending> = { title, patch, status: "Mengecek koneksi…" };
+    const check: NonNullable<typeof pending> = { title, patch, status: t("settings.checking") };
     pending = check;
-    test().then((who) => { check.status = `Terhubung: ${who}`; check.ok = true; },
+    test().then((who) => { check.status = t("settings.connected", { who }); check.ok = true; },
       (failure) => { check.status = failure.message; })
       .then(redraw);
   }
@@ -48,13 +49,13 @@ export default function settings(ui: Ui) {
   const testTracker = (choice: string) => confirm(TRACKERS[choice].name, { kanban: choice }, () => TRACKERS[choice].client.whoami());
 
   // Jira needs an address first; only Cloud (atlassian.net) signs in with an email.
-  const askJira = () => startInput("URL Jira, mis. https://nama.atlassian.net", (url) => {
+  const askJira = () => startInput(t("settings.jiraUrlLabel"), (url) => {
     config.save({ jiraUrl: url });
     if (!/\.atlassian\.net/i.test(url)) {
       config.save({ jiraEmail: "" });
       return testTracker("jira");
     }
-    startInput("Email akun Jira", (email) => { config.save({ jiraEmail: email }); testTracker("jira"); }, config.load().jiraEmail);
+    startInput(t("settings.jiraEmailLabel"), (email) => { config.save({ jiraEmail: email }); testTracker("jira"); }, config.load().jiraEmail);
   }, config.load().jiraUrl);
 
   const chooseKanban = (choice: string) => {
@@ -76,64 +77,68 @@ export default function settings(ui: Ui) {
     lines(width: number): Line[] {
       if (pending) {
         const { title, patch, status, ok } = pending;
-        return [line(title, ACCENT), ...wrap(status, width).map((t) => line(t, ok ? GOOD : WARN)), gap,
-          button(ok ? "Simpan" : "Tetap simpan", () => save(patch), ok ? GOOD : WARN),
-          button("Batal", () => { pending = null; }, DIM)];
+        return [line(title, ACCENT), ...wrap(status, width).map((row) => line(row, ok ? GOOD : WARN)), gap,
+          button(t(ok ? "common.save" : "settings.saveAnyway"), () => save(patch), ok ? GOOD : WARN),
+          button(t("common.cancel"), () => { pending = null; }, DIM)];
       }
       const now = config.load();
       const out: Line[] = [];
       const section = (title: string, value: string) => {
         out.push(line(title, ACCENT));
-        out.push(...wrap(value, width).map((t) => line(t, "1")));
+        out.push(...wrap(value, width).map((row) => line(row, "1")));
       };
       const options = (list: Choice[], current: string, act: (value: string, label: string) => unknown) => {
         for (const [value, label] of list) out.push(button(`${current === value ? "●" : "○"} ${label}`, () => act(value, label), current === value ? GOOD : DIM));
         out.push(gap);
       };
-      if (error) out.push(...wrap(error, width).map((t) => line(t, BAD)), gap);
+      if (error) out.push(...wrap(error, width).map((row) => line(row, BAD)), gap);
 
-      const forges: Choice[] = [["gh", "GitHub (gh)"], ["glab", "GitLab (glab)"], ["none", "Tidak dipakai"]];
-      section("PR & ISSUE", forges.find(([v]) => v === now.forge)?.[1] ?? "belum dipilih");
+      // Named in both languages, so anyone can find it.
+      out.push(line("LANGUAGE / BAHASA", ACCENT));
+      options([["en", "EN · English"], ["id", "ID · Bahasa Indonesia"]], language(), (value) => { error = null; config.save({ language: value }); });
+
+      const forges: Choice[] = [["gh", "GitHub (gh)"], ["glab", "GitLab (glab)"], ["none", t("settings.none")]];
+      section("PR & ISSUE", forges.find(([v]) => v === now.forge)?.[1] ?? t("settings.notChosen"));
       options(forges, now.forge, chooseForge);
       if (now.forge === "glab") {
-        section("Host GitLab", now.gitlabHost || "(bawaan glab)");
-        out.push(button("Ubah host", () => type("Host GitLab, '-' untuk bawaan", "gitlabHost", now.gitlabHost), DIM), gap);
+        section(t("settings.gitlabHost"), now.gitlabHost || t("settings.glabDefault"));
+        out.push(button(t("settings.changeHost"), () => type(t("settings.hostLabel"), "gitlabHost", now.gitlabHost), DIM), gap);
       }
 
-      const boards: Choice[] = [["jira", "Jira"], ["clickup", "ClickUp"], ["none", "Tidak dipakai"]];
-      section("KANBAN", boards.find(([v]) => v === now.kanban)?.[1] ?? "belum dipilih");
+      const boards: Choice[] = [["jira", "Jira"], ["clickup", "ClickUp"], ["none", t("settings.none")]];
+      section("KANBAN", boards.find(([v]) => v === now.kanban)?.[1] ?? t("settings.notChosen"));
       options(boards, now.kanban, chooseKanban);
       if (now.kanban === "jira" || (now.jiraUrl && now.kanban !== "none")) {
-        section("Jira", now.jiraUrl ? `${now.jiraUrl}${now.jiraEmail ? ` · ${now.jiraEmail}` : ""}` : "(belum diisi)");
-        out.push(button("Ubah URL / email", askJira, DIM), gap);
+        section("Jira", now.jiraUrl ? `${now.jiraUrl}${now.jiraEmail ? ` · ${now.jiraEmail}` : ""}` : t("settings.notFilled"));
+        out.push(button(t("settings.changeJira"), askJira, DIM), gap);
       }
       if (now.kanban !== "none") {
-        section("Token", "CLICKUP_API_KEY atau JIRA_API_TOKEN, disimpan di file .env");
-        out.push(button("Buka file token", config.openEnv, DIM), gap);
+        section("Token", t("settings.tokenHelp"));
+        out.push(button(t("settings.openToken"), config.openEnv, DIM), gap);
       }
 
-      section("FOLDER PROJECT", now.workspace);
-      out.push(button("Pilih folder", () => choose("workspace", { folder: true, title: "Folder berisi repo git" })),
-        button("Ketik path", () => type("Folder project", "workspace", now.workspace), DIM), gap);
+      section(t("settings.workspace"), now.workspace);
+      out.push(button(t("settings.pickFolder"), () => choose("workspace", { folder: true, title: t("settings.workspaceDialog") })),
+        button(t("settings.typePath"), () => type(t("settings.workspaceLabel"), "workspace", now.workspace), DIM), gap);
 
-      section("AWALAN TIKET", now.ticketPrefix || "(tidak dipakai)");
-      out.push(button("Ubah", () => type("Awalan tiket, mis. SCRUM ('-' kosongkan)", "ticketPrefix", now.ticketPrefix), DIM), gap);
+      section(t("settings.prefix"), now.ticketPrefix || t("settings.unused"));
+      out.push(button(t("settings.change"), () => type(t("settings.prefixLabel"), "ticketPrefix", now.ticketPrefix), DIM), gap);
 
-      section("FOLDER CATATAN", now.notesDir || "(tidak dipakai)");
-      out.push(button("Pilih folder", () => choose("notesDir", { folder: true, title: "Folder catatan markdown" })));
-      if (now.notesDir) out.push(button("Kosongkan", () => save({ notesDir: "" }), DIM));
+      section(t("settings.notesDir"), now.notesDir || t("settings.unused"));
+      out.push(button(t("settings.pickFolder"), () => choose("notesDir", { folder: true, title: t("settings.notesDialog") })));
+      if (now.notesDir) out.push(button(t("settings.clear"), () => save({ notesDir: "" }), DIM));
       out.push(gap);
 
-      section("SKRIP VPN", now.vpnScript || "(tidak dipakai)");
-      out.push(button("Pilih skrip", () => choose("vpnScript", { title: "Skrip PowerShell buat konek VPN", filter: "PowerShell|*.ps1" })));
-      if (now.vpnScript) out.push(button("Kosongkan", () => save({ vpnScript: "" }), DIM));
+      section(t("settings.vpn"), now.vpnScript || t("settings.unused"));
+      out.push(button(t("settings.pickScript"), () => choose("vpnScript", { title: t("settings.vpnDialog"), filter: "PowerShell|*.ps1" })));
+      if (now.vpnScript) out.push(button(t("settings.clear"), () => save({ vpnScript: "" }), DIM));
       out.push(gap);
 
-      section("IKON TOKOH", now.pixelIcons ? "Pixel (perlu font, hanya di Windows Terminal)" : "Emoji");
-      out.push(button(now.pixelIcons ? "Ganti ke emoji" : "Ganti ke pixel", () => save({ pixelIcons: !now.pixelIcons }), DIM), gap);
+      section(t("settings.icons"), now.pixelIcons ? t("settings.pixelIcons") : "Emoji");
+      out.push(button(t(now.pixelIcons ? "settings.toEmoji" : "settings.toPixel"), () => save({ pixelIcons: !now.pixelIcons }), DIM), gap);
 
       section("EDITOR", config.editor());
-      out.push(button("Pilih program", () => choose("editor", { title: "Editor", filter: "Program|*.exe" }), DIM));
+      out.push(button(t("settings.pickProgram"), () => choose("editor", { title: "Editor", filter: "Program|*.exe" }), DIM));
       return out;
     },
   };

@@ -3,6 +3,7 @@ import type { Task, TaskSource } from "./types.ts";
 import * as jira from "./jira.ts";
 import * as clickup from "./clickup.ts";
 import * as config from "./config.ts";
+import { t } from "./i18n.ts";
 
 const TRACKERS: Record<string, TaskSource> = {
   jira: { name: "Jira", client: jira },
@@ -14,7 +15,7 @@ const DONE_SHOWN = 10;
 function tracker() {
   const { kanban } = config.load();
   if (kanban === "none") return null;
-  if (!TRACKERS[kanban]) throw Object.assign(new Error("Sumber Kanban belum dipilih. Atur di menu Setting."), { setup: true });
+  if (!TRACKERS[kanban]) throw Object.assign(new Error(t("error.noKanban")), { setup: true });
   return TRACKERS[kanban];
 }
 

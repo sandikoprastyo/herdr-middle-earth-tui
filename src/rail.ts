@@ -5,6 +5,7 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import fs from "node:fs";
 import * as config from "./config.ts";
+import { t, language, locale, type Key } from "./i18n.ts";
 import * as notes from "./gandalf.ts";
 import forge from "./forge.ts";
 import { tracker, board } from "./tracker.ts";
@@ -23,7 +24,12 @@ const herdr = async (...args: string[]) => (await run(HERDR, args, { windowsHide
 const api = async (...args: string[]) => JSON.parse(await herdr(...args)).result;
 
 const LABEL = "menu";
-const ITEMS: [icon: string, name: string][] = [["◈", "Inbox"], ["⑂", "PR"], ["◎", "Issue"], ["▦", "Kanban"], ["▥", "Ringkasan"], ["▤", "Files"], ["±", "Changes"], ["☻", "Worker"], ["❖", "Wiki"], ["♪", "Musik"], ["⚙", "Setting"]];
+// `name` is what the code calls a view; `label` is what people read.
+const ITEMS: [icon: string, name: string, label: Key][] = [
+  ["◈", "Inbox", "menu.inbox"], ["⑂", "PR", "menu.pr"], ["◎", "Issue", "menu.issue"], ["▦", "Kanban", "menu.kanban"],
+  ["▥", "Ringkasan", "menu.summary"], ["▤", "Files", "menu.files"], ["±", "Changes", "menu.changes"], ["☻", "Worker", "menu.worker"],
+  ["❖", "Wiki", "menu.wiki"], ["♪", "Musik", "menu.music"], ["⚙", "Setting", "menu.setting"],
+];
 const FOLDED = 16;
 const OPEN_SHARE = 0.45;
 const ESC = "\x1b[";
@@ -104,6 +110,7 @@ function ui() {
   // Filled by LOADERS; each view knows the shape of its own entry.
   let data: Record<string, any> = {}; // per-view fetched data
   let inbox = notes.list();
+  let spoken = language(); // the language of the texts kept above
 
   const later = (job: () => unknown) => { queue = queue.then(job).catch((error) => console.error((error as Failure).message)); };
   const view = () => (active === null ? "" : ITEMS[active][1]);
@@ -119,9 +126,9 @@ function ui() {
     const { vpnScript } = config.load();
     // Start-Process -Verb RunAs raises the Windows admin prompt, a second confirmation.
     const args = `-NoExit -NoProfile -ExecutionPolicy Bypass -File "${vpnScript.replaceAll("'", "''")}"`;
-    vpn = { message: "Menunggu izin Administrator…" };
+    vpn = { message: t("vpn.waiting") };
     execFile("powershell", ["-NoProfile", "-Command", `Start-Process powershell -Verb RunAs -ArgumentList '${args}'`], { windowsHide: true }, (error) => {
-      vpn = { message: error ? "Dibatalkan atau gagal dibuka." : "Skrip jalan di jendela baru. Setelah selesai, buka ulang menunya." };
+      vpn = { message: t(error ? "vpn.cancelled" : "vpn.running") };
       draw();
     });
   }
@@ -129,12 +136,12 @@ function ui() {
   function vpnLines(width: number): Line[] {
     const { vpnScript } = config.load();
     if (!vpnScript) return [];
-    if (vpn?.message) return [gap, ...wrap(vpn.message, width).map((t) => line(t, WARN)), button("Tutup", () => { vpn = null; })];
+    if (vpn?.message) return [gap, ...wrap(vpn.message, width).map((row) => line(row, WARN)), button(t("common.close"), () => { vpn = null; })];
     if (vpn?.confirm) {
-      return [gap, ...wrap(`Jalankan sebagai Administrator, di jendela baru:\n${vpnScript}`, width).map((t) => line(t, WARN)),
-        button("Ya, jalankan", connectVpn), button("Batal", () => { vpn = null; }, DIM)];
+      return [gap, ...wrap(t("vpn.confirm", { script: vpnScript }), width).map((row) => line(row, WARN)),
+        button(t("vpn.yes"), connectVpn), button(t("common.cancel"), () => { vpn = null; }, DIM)];
     }
-    return [gap, button("Sambungkan VPN kantor", () => { vpn = { confirm: true }; })];
+    return [gap, button(t("vpn.connect"), () => { vpn = { confirm: true }; })];
   }
 
   function startInput(label: string, submit: (value: string) => void, text = "") {
@@ -145,8 +152,8 @@ function ui() {
   function inboxLines(width: number): Line[] {
     if (openNote) return noteLines(width);
     const out = [
-      button("+ Note baru", () => startInput("Note baru", (text) => { openNote = notes.create(text); notes.ask(openNote); })),
-      button("+ Tulis panjang di editor", () => {
+      button(t("note.new"), () => startInput(t("note.newLabel"), (text) => { openNote = notes.create(text); notes.ask(openNote); })),
+      button(t("note.writeInEditor"), () => {
         const file = notes.create("");
         openNote = file;
         edit(file);
@@ -154,17 +161,17 @@ function ui() {
       gap,
     ];
     if (input) return out;
-    return [...out, ...noteList(width, inbox.filter((n) => !n.attachments.length), "Belum ada note.")];
+    return [...out, ...noteList(width, inbox.filter((n) => !n.attachments.length), t("note.none"))];
   }
 
   function noteList(width: number, found: notes.Note[], empty: string) {
     const out = found.length ? [] : [line(empty, DIM)];
     for (const note of found) {
       const open = () => { openNote = note.file; scroll = 0; deleting = false; };
-      const [mark, style, status] = note.pending ? ["…", WARN, "Gandalf sedang mikir"]
-        : note.error ? ["!", BAD, "gagal, buka untuk coba lagi"]
-        : note.unread ? ["●", ACCENT, "jawaban baru"]
-        : note.answers ? ["✓", DIM, "sudah dijawab"] : ["○", DIM, "belum dikirim"];
+      const [mark, style, status] = note.pending ? ["…", WARN, t("note.thinking")]
+        : note.error ? ["!", BAD, t("note.failed")]
+        : note.unread ? ["●", ACCENT, t("note.newReply")]
+        : note.answers ? ["✓", DIM, t("note.answered")] : ["○", DIM, t("note.unsent")];
       out.push(line(clip(`${mark} ${note.title}`, width), note.unread ? "1" : "0", open), line(clip(`  ${status}`, width), style, open), gap);
     }
     return out;
@@ -183,61 +190,61 @@ function ui() {
   }
 
   function pickFile() {
-    const types = notes.TYPES.map((t) => `*.${t}`).join(";");
-    config.pick({ title: "Pilih file buat Gandalf", filter: `Dokumen dan gambar|${types}` })
+    const types = notes.TYPES.map((type) => `*.${type}`).join(";");
+    config.pick({ title: t("file.dialog"), filter: `${t("file.filter")}|${types}` })
       .then((source) => { if (source) attach(source); }, (error: Failure) => { fileError = error.message; })
       .then(draw);
   }
 
   function fileLines(width: number): Line[] {
     if (openNote) return noteLines(width);
-    const out = [button("+ Pilih file", pickFile), button("+ Tarik file ke sini", () => startInput("Tarik file ke pane ini, lalu Enter", attach)), gap];
-    if (fileError) out.push(...wrap(fileError, width).map((t) => line(t, BAD)), gap);
+    const out = [button(t("file.pick"), pickFile), button(t("file.drop"), () => startInput(t("file.dropLabel"), attach)), gap];
+    if (fileError) out.push(...wrap(fileError, width).map((row) => line(row, BAD)), gap);
     if (input) return out;
-    out.push(...wrap("Isi file dikirim ke model. Jangan unggah data rahasia atau kredensial.", width).map((t) => line(t, DIM)), gap);
-    return [...out, ...noteList(width, inbox.filter((n) => n.attachments.length), "Belum ada file.")];
+    out.push(...wrap(t("file.warning"), width).map((row) => line(row, DIM)), gap);
+    return [...out, ...noteList(width, inbox.filter((n) => n.attachments.length), t("file.none"))];
   }
 
   function noteLines(width: number): Line[] {
     let note;
     try { note = notes.parse(openNote!); } catch { openNote = null; return VIEWS[view()](width); }
     if (note.unread) notes.markRead(note);
-    const out = [button("‹ Semua", () => { openNote = null; scroll = 0; deleting = false; }, DIM), gap];
+    const out = [button(t("common.back"), () => { openNote = null; scroll = 0; deleting = false; }, DIM), gap];
     let wantsVpn = false;
     for (const turn of note.turns) {
       const gandalf = turn.who === "Gandalf";
       wantsVpn = gandalf && turn.text.includes("[[VPN]]");
-      out.push(line(gandalf ? `${icon(lore.HEROES[0])} Gandalf` : "Lu", gandalf ? ACCENT : GOOD));
-      out.push(...wrap(turn.text.replaceAll("[[VPN]]", "").trim(), width).map((t) => line(t, "0")), gap);
+      out.push(line(gandalf ? `${icon(lore.HEROES[0])} Gandalf` : t("note.you"), gandalf ? ACCENT : GOOD));
+      out.push(...wrap(turn.text.replaceAll("[[VPN]]", "").trim(), width).map((row) => line(row, "0")), gap);
     }
-    if (note.pending) return [...out, line("Gandalf sedang mikir…", WARN)];
-    if (note.error) out.push(...wrap(note.error, width).map((t) => line(t, BAD)));
-    if (note.turns.at(-1)?.who === "Lu" && note.turns.at(-1)!.text) out.push(button("Kirim ke Gandalf", () => notes.ask(note.file)));
+    if (note.pending) return [...out, line(`${t("note.thinking")}…`, WARN)];
+    if (note.error) out.push(...wrap(note.error, width).map((row) => line(row, BAD)));
+    if (note.turns.at(-1)?.who === "Lu" && note.turns.at(-1)!.text) out.push(button(t("note.send"), () => notes.ask(note.file)));
     if (!input) {
-      const last = note.turns.findLast((t) => t.who === "Gandalf");
+      const last = note.turns.findLast((turn) => turn.who === "Gandalf");
       if (last) {
-        out.push(button("Salin jawaban", () => config.copy(last.text.replaceAll("[[VPN]]", "").trim())));
+        out.push(button(t("note.copy"), () => config.copy(last.text.replaceAll("[[VPN]]", "").trim())));
       }
-      out.push(button("Balas", () => startInput("Balasan", (text) => { notes.append(note.file, "Lu", text); notes.ask(note.file); })));
-      const mine = note.turns.findLast((t) => t.who === "Lu");
+      out.push(button(t("note.reply"), () => startInput(t("note.replyLabel"), (text) => { notes.append(note.file, "Lu", text); notes.ask(note.file); })));
+      const mine = note.turns.findLast((turn) => turn.who === "Lu");
       // The attachment line stays put; only what I typed is editable.
       const attached = mine?.text.split("\n").filter((l) => l.startsWith("File: ")) ?? [];
       const typed = mine?.text.split("\n").filter((l) => !l.startsWith("File: ")).join("\n").trim() ?? "";
       if (typed) {
-        out.push(button("Edit pesan gua", () => startInput("Edit pesan (Gandalf jawab ulang)", (text) => {
+        out.push(button(t("note.edit"), () => startInput(t("note.editLabel"), (text) => {
           notes.rewrite(note.file, [...attached, text].join("\n"));
           notes.ask(note.file);
         }, typed)));
       }
-      out.push(button("Buka di editor", () => edit(note.file), DIM));
+      out.push(button(t("note.openInEditor"), () => edit(note.file), DIM));
       if (deleting) {
-        out.push(line("Hapus note ini?", BAD), button("Ya, hapus", () => {
+        out.push(line(t("note.deleteAsk"), BAD), button(t("note.deleteYes"), () => {
           notes.remove(note);
           openNote = null;
           deleting = false;
           inbox = notes.list();
-        }, BAD), button("Batal", () => { deleting = false; }, DIM));
-      } else out.push(button("Hapus", () => { deleting = true; scroll = Infinity; }, BAD));
+        }, BAD), button(t("common.cancel"), () => { deleting = false; }, DIM));
+      } else out.push(button(t("note.delete"), () => { deleting = true; scroll = Infinity; }, BAD));
     }
     if (wantsVpn) out.push(...vpnLines(width));
     return out;
@@ -251,20 +258,20 @@ function ui() {
   // Only the forge can be behind a VPN, so only its failures offer the button.
   function boardLines(name: string, width: number): Line[] {
     const loaded = data[name];
-    if (!loaded) return [line("Memuat…", DIM)];
+    if (!loaded) return [line(t("common.loading"), DIM)];
     if (loaded.error) {
-      return [...wrap(loaded.error, width).map((t) => line(t, BAD)), ...(loaded.offline ? vpnLines(width) : []), gap,
-        ...(loaded.setup ? [button("Buka Setting", () => show("Setting"))] : []), button("Muat ulang", () => load(name), DIM)];
+      return [...wrap(loaded.error, width).map((row) => line(row, BAD)), ...(loaded.offline ? vpnLines(width) : []), gap,
+        ...(loaded.setup ? [button(t("board.openSettings"), () => show("Setting"))] : []), button(t("common.reload"), () => load(name), DIM)];
     }
     const out: Line[] = [];
     for (const [title, entries, head] of loaded.sections as [string, any[], (entry: any) => string][]) {
       out.push(line(`${title} (${entries.length})`, ACCENT));
-      if (!entries.length) out.push(line("  kosong", DIM));
+      if (!entries.length) out.push(line(`  ${t("board.empty")}`, DIM));
       for (const entry of entries) out.push(...item(entry, width, head(entry)));
       out.push(gap);
     }
-    if (!loaded.sections.length) out.push(line(loaded.empty ?? "Tidak ada yang di-assign ke lu.", DIM), gap);
-    return [...out, button("Muat ulang", () => load(name), DIM)];
+    if (!loaded.sections.length) out.push(line(loaded.empty ?? t("board.nothingAssigned"), DIM), gap);
+    return [...out, button(t("common.reload"), () => load(name), DIM)];
   }
 
   // Jump to another menu item, as if it had been clicked.
@@ -279,8 +286,8 @@ function ui() {
   }
 
   function makeDaily() {
-    const date = new Date().toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric" });
-    const file = notes.create(`Buat daily ${date}`);
+    const date = new Date().toLocaleDateString(locale(), { day: "numeric", month: "short", year: "numeric" });
+    const file = notes.create(t("daily.noteTitle", { date }));
     notes.ask(file, path.join(import.meta.dirname, "summary.ts"));
     show("Inbox");
     openNote = file;
@@ -289,41 +296,41 @@ function ui() {
 
   function summaryLines(width: number): Line[] {
     const loaded: (Awaited<ReturnType<typeof summary.collect>> & { workers: Agent[]; usage: string; error?: string }) | undefined = data.Ringkasan;
-    if (!loaded) return [line("Mengumpulkan data…", DIM)];
-    if (loaded.error) return wrap(loaded.error, width).map((t) => line(t, BAD));
+    if (!loaded) return [line(t("summary.loading"), DIM)];
+    if (loaded.error) return wrap(loaded.error, width).map((row) => line(row, BAD));
     const { todos, created, tasks, work, workers, usage, pull } = loaded;
     const row = (text: string, target?: string | null, style = "0") => line(clip(`  ${text}`, width), style, target ? () => show(target) : undefined);
-    const failed = (source: { error?: string }) => wrap(source.error, width - 2).map((t) => line(`  ${t}`, BAD));
+    const failed = (source: { error?: string }) => wrap(source.error, width - 2).map((row) => line(`  ${row}`, BAD));
     const count = (s: string) => workers.filter((a) => a.agent_status === s).length;
     const unread = inbox.filter((n) => n.unread && !n.attachments.length).length;
-    const reviews = todos.value?.filter((t) => t.kind === "review_requested").length;
-    const out = [line("PERLU LU", ACCENT)];
+    const reviews = todos.value?.filter((todo) => todo.kind === "review_requested").length ?? 0;
+    const out = [line(t("summary.needsYou"), ACCENT)];
     if (todos.error) out.push(...failed(todos));
-    else if (todos.value) out.push(row(`${reviews} review ${pull} nunggu`, "PR", reviews ? WARN : DIM));
-    out.push(row(`${unread} jawaban Gandalf belum dibaca`, "Inbox", unread ? WARN : DIM));
-    out.push(row(`${count("blocked")} agent butuh input`, "Worker", count("blocked") ? BAD : DIM), gap);
+    else if (todos.value) out.push(row(t("summary.reviews", { count: reviews, pull }), "PR", reviews ? WARN : DIM));
+    out.push(row(t("summary.unread", { count: unread }), "Inbox", unread ? WARN : DIM));
+    out.push(row(t("summary.blocked", { count: count("blocked") }), "Worker", count("blocked") ? BAD : DIM), gap);
 
     if (tasks.error) out.push(line("TASK", ACCENT), ...failed(tasks), gap);
     else if (tasks.value) {
       out.push(line(`TASK (${tasks.value.source})`, ACCENT));
       for (const [status, total] of tasks.value.statuses) out.push(row(`${total} ${status}`, "Kanban"));
-      if (tasks.value.dueSoon !== undefined) out.push(row(`${tasks.value.dueSoon} jatuh tempo ≤7 hari`, "Kanban", tasks.value.dueSoon ? WARN : DIM));
+      if (tasks.value.dueSoon !== undefined) out.push(row(t("summary.dueSoon", { count: tasks.value.dueSoon }), "Kanban", tasks.value.dueSoon ? WARN : DIM));
       out.push(gap);
     }
 
-    out.push(line("HARI INI", ACCENT));
+    out.push(line(t("summary.today"), ACCENT));
     if (work.error) out.push(...failed(work));
     else {
       const committed = (work.value ?? []).filter((r) => r.commits.length);
-      out.push(row(`${committed.reduce((n, r) => n + r.commits.length, 0)} commit di ${committed.length} repo`));
+      out.push(row(t("summary.commits", { commits: committed.reduce((n, r) => n + r.commits.length, 0), repos: committed.length })));
       for (const r of committed) out.push(row(`  ${r.name}: ${r.commits.length}`, null, DIM));
     }
-    if (tasks.value?.doneToday !== undefined) out.push(row(`${tasks.value.doneToday} task selesai`));
-    if (created.value) out.push(row(`${created.value.length} ${pull} dibuat`));
+    if (tasks.value?.doneToday !== undefined) out.push(row(t("summary.done", { count: tasks.value.doneToday })));
+    if (created.value) out.push(row(t("summary.created", { count: created.value.length, pull })));
 
-    out.push(gap, line("WORKER", ACCENT), row(`${count("working")} bekerja · ${count("idle") + count("done")} santai`, "Worker"));
+    out.push(gap, line("WORKER", ACCENT), row(t("summary.workers", { working: count("working"), idle: count("idle") + count("done") }), "Worker"));
     if (usage) out.push(row(usage, null, DIM));
-    return [...out, gap, button("Buat daily", makeDaily), button("Muat ulang", () => load("Ringkasan"), DIM)];
+    return [...out, gap, button(t("daily.button"), makeDaily), button(t("common.reload"), () => load("Ringkasan"), DIM)];
   }
 
   function reviewRepo(repo: Extract<changes.Repo, { error?: undefined }>) {
@@ -336,9 +343,9 @@ function ui() {
 
   function diffLines(width: number): Line[] {
     const diff = openDiff!;
-    const out = [button("‹ Semua perubahan", () => { openDiff = null; scroll = 0; }, DIM), gap,
-      line(clip(diff.name, width), ACCENT), ...wrap(diff.file, width).map((t) => line(t, "1")), gap];
-    if (!diff.lines) return [...out, line("Memuat diff…", DIM)];
+    const out = [button(t("changes.back"), () => { openDiff = null; scroll = 0; }, DIM), gap,
+      line(clip(diff.name, width), ACCENT), ...wrap(diff.file, width).map((row) => line(row, "1")), gap];
+    if (!diff.lines) return [...out, line(t("changes.loadingDiff"), DIM)];
     for (const text of diff.lines) {
       const style = text.startsWith("+") && !text.startsWith("+++") ? GOOD : text.startsWith("-") && !text.startsWith("---") ? BAD : text.startsWith("@@") ? WARN : DIM;
       out.push(line(clip(text.replaceAll("\t", "  "), width), style));
@@ -349,21 +356,21 @@ function ui() {
   function changeLines(width: number): Line[] {
     if (openDiff) return diffLines(width);
     const repos: (changes.Repo[] & { error?: string }) | undefined = data.Changes;
-    if (!repos) return [line("Memuat dari git…", DIM)];
-    if (repos.error) return wrap(repos.error, width).map((t) => line(t, BAD));
+    if (!repos) return [line(t("changes.loading"), DIM)];
+    if (repos.error) return wrap(repos.error, width).map((row) => line(row, BAD));
     const out: Line[] = [];
     const clean: Extract<changes.Repo, { error?: undefined }>[] = [];
     for (const repo of repos) {
       if (repo.error !== undefined) {
-        out.push(line(clip(repo.name, width), ACCENT), ...wrap(repo.error, width).map((t) => line(t, BAD)), gap);
+        out.push(line(clip(repo.name, width), ACCENT), ...wrap(repo.error, width).map((row) => line(row, BAD)), gap);
         continue;
       }
       if (!repo.files.length && !repo.unpushed.length) {
         clean.push(repo);
         continue;
       }
-      out.push(line(clip(repo.name, width), ACCENT), ...wrap(`branch sekarang: ${repo.branch}`, width).map((t) => line(t, WARN)));
-      if (repo.files.length) out.push(line(`${repo.files.length} file belum di-commit:`, DIM));
+      out.push(line(clip(repo.name, width), ACCENT), ...wrap(t("changes.branch", { branch: repo.branch }), width).map((row) => line(row, WARN)));
+      if (repo.files.length) out.push(line(t("changes.uncommitted", { count: repo.files.length }), DIM));
       for (const f of repo.files) {
         const count = ` +${f.added} -${f.removed}`;
         const room = width - count.length - 2;
@@ -378,18 +385,18 @@ function ui() {
         }));
       }
       if (repo.unpushed.length) {
-        out.push(line("commit belum di-push:", DIM));
-        for (const b of repo.unpushed) out.push(...wrap(`  ${b.branch}: ${b.commits}`, width).map((t) => line(t, b.branch === repo.branch ? WARN : DIM)));
+        out.push(line(t("changes.unpushed"), DIM));
+        for (const b of repo.unpushed) out.push(...wrap(`  ${b.branch}: ${b.commits}`, width).map((row) => line(row, b.branch === repo.branch ? WARN : DIM)));
       }
-      if (repo.files.length) out.push(button("Minta review", () => reviewRepo(repo)));
+      if (repo.files.length) out.push(button(t("changes.askReview"), () => reviewRepo(repo)));
       out.push(gap);
     }
     if (clean.length) {
-      out.push(line("BERSIH", ACCENT));
-      for (const repo of clean) out.push(...wrap(`${repo.name} · ${repo.branch}`, width).map((t) => line(t, DIM)));
+      out.push(line(t("changes.clean"), ACCENT));
+      for (const repo of clean) out.push(...wrap(`${repo.name} · ${repo.branch}`, width).map((row) => line(row, DIM)));
       out.push(gap);
     }
-    return [...out, button("Muat ulang", () => load("Changes"), DIM)];
+    return [...out, button(t("common.reload"), () => load("Changes"), DIM)];
   }
 
   // Each page opens as its own tab next to the terminals.
@@ -415,7 +422,7 @@ function ui() {
         later(() => openWiki(entry, rare));
         return "moved";
       };
-      return [button("‹ Semua", () => { wiki = null; scroll = 0; }, DIM), button("Buka di tab", openTab, DIM),
+      return [button(t("common.back"), () => { wiki = null; scroll = 0; }, DIM), button(t("wiki.openTab"), openTab, DIM),
         ...page(entry.key, rare, width).map((text) => line(text, "0"))];
     }
     const out: Line[] = [];
@@ -424,20 +431,20 @@ function ui() {
       return hero ? [{ label, hero }] : [];
     });
     if (present.length) {
-      out.push(line("AGENT KAMU", ACCENT));
+      out.push(line(t("wiki.yourAgents"), ACCENT));
       for (const { label, hero } of present) out.push(wikiLink(hero, clip(label, width), Boolean(hero.rare) && label.endsWith(hero.rare!), "1"));
       out.push(gap);
     }
-    out.push(line("TOKOH", ACCENT));
+    out.push(line(t("wiki.characters"), ACCENT));
     for (const hero of lore.HEROES) out.push(wikiLink(hero, clip(`${icon(hero)} ${hero.name}`, width)));
-    out.push(gap, line("TEMPAT (nama space)", ACCENT));
+    out.push(gap, line(t("wiki.places"), ACCENT));
     for (const realm of lore.REALMS) out.push(wikiLink(realm, clip(`${icon(realm)} ${realm.name}`, width)));
     return out;
   }
 
   function addSong() {
-    const types = music.TYPES.map((t) => `*.${t}`).join(";");
-    config.pick({ title: "Pilih lagu", filter: `Audio|${types}` })
+    const types = music.TYPES.map((type) => `*.${type}`).join(";");
+    config.pick({ title: t("music.dialog"), filter: `Audio|${types}` })
       .then((source) => { if (source) music.set({ on: true, track: music.add(source) }); musicError = null; },
         (error: Failure) => { musicError = error.message; })
       .catch((error: Failure) => { musicError = error.message; })
@@ -447,25 +454,25 @@ function ui() {
   function musicLines(width: number): Line[] {
     const { on, track, volume } = music.state();
     const louder = (step: number) => () => music.set({ volume: Math.max(0, Math.min(100, volume + step)) });
-    const out = [button(on ? "■ Stop" : "▶ Putar", () => music.set({ on: !on }), on ? WARN : GOOD), gap, line("LAGU", ACCENT)];
+    const out = [button(on ? "■ Stop" : t("music.play"), () => music.set({ on: !on }), on ? WARN : GOOD), gap, line(t("music.songs"), ACCENT)];
     for (const song of music.tracks()) {
       const picked = song.file === track;
       out.push(button(clip(`${picked ? "●" : "○"} ${song.name}`, width - 4), () => music.set({ on: true, track: song.file }), picked ? GOOD : DIM));
     }
-    out.push(gap, line(`VOLUME ${volume}%`, ACCENT), button("− Pelankan", louder(-10), DIM), button("+ Keraskan", louder(10), DIM),
-      gap, button("+ Tambah lagu sendiri", addSong), button("Buka folder lagu", () => config.launch("explorer.exe", [music.DIR]), DIM));
-    out.push(gap, line("LAGU FILM (browser)", ACCENT), ...wrap("Video resmi di YouTube. Musik di sini dimatikan; hentikan lagunya dari browser.", width).map((t) => line(t, DIM)));
+    out.push(gap, line(`VOLUME ${volume}%`, ACCENT), button(t("music.quieter"), louder(-10), DIM), button(t("music.louder"), louder(10), DIM),
+      gap, button(t("music.add"), addSong), button(t("music.folder"), () => config.launch("explorer.exe", [music.DIR]), DIM));
+    out.push(gap, line(t("music.film"), ACCENT), ...wrap(t("music.filmNote"), width).map((row) => line(row, DIM)));
     for (const [title, id] of music.FILM) {
       out.push(button(clip(`↗ ${title}`, width - 4), () => { music.set({ on: false }); config.browse(music.filmUrl(id)); }, DIM));
     }
-    if (musicError) out.push(gap, ...wrap(musicError, width).map((t) => line(t, BAD)));
+    if (musicError) out.push(gap, ...wrap(musicError, width).map((row) => line(row, BAD)));
     return out;
   }
 
   function workerLines(width: number): Line[] {
     const workers: { pane: string; status: string; name: string; state: string; space: string; info: string; title?: string }[] | undefined = data.Worker;
-    if (!workers) return [line("Memuat…", DIM)];
-    if (!workers.length) return [line("Belum ada worker.", DIM)];
+    if (!workers) return [line(t("common.loading"), DIM)];
+    if (!workers.length) return [line(t("worker.none"), DIM)];
     return workers.flatMap((w) => {
       const hero = lore.heroNamed(w.name);
       const [icon, color] = STATE[w.status] ?? ["○", DIM];
@@ -481,7 +488,7 @@ function ui() {
         line(clip(`  ${w.state} · ${w.space}`, width), DIM, jump),
         line(clip(`  ${w.info}`, width), DIM, jump),
         line(clip(`  ${w.title}`, width), DIM, jump),
-        ...(hero ? [wikiLink(hero, "  ❖ Siapa dia?", Boolean(hero.rare) && w.name.endsWith(hero.rare!), DIM)] : []),
+        ...(hero ? [wikiLink(hero, `  ${t("worker.who")}`, Boolean(hero.rare) && w.name.endsWith(hero.rare!), DIM)] : []),
         gap,
       ];
     });
@@ -507,18 +514,19 @@ function ui() {
       const host = forge();
       const [pulls, waiting] = await Promise.all([host.pulls(), host.waiting()]);
       return { sections: [
-        [`${host.pull} terbuka`, pulls, (p: ForgeItem) => `${p.ref}${p.draft ? " · draft" : ""}`],
-        ["Menunggu lu", waiting, (w: Waiting) => `${w.kind.replace(/_/g, " ")} · ${w.project}`],
+        [t("board.openPulls", { pull: host.pull }), pulls, (p: ForgeItem) => `${p.ref}${p.draft ? " · draft" : ""}`],
+        // GitHub and GitLab name these in English; the one we ask for ourselves is translated.
+        [t("board.waiting"), waiting, (w: Waiting) => `${w.kind === "review_requested" ? t("board.reviewRequested") : w.kind.replace(/_/g, " ")} · ${w.project}`],
       ] };
     },
     async Issue() {
-      return { sections: [["Issue terbuka", await forge().issues(), (i: ForgeItem) => i.ref]] };
+      return { sections: [[t("board.openIssues"), await forge().issues(), (i: ForgeItem) => i.ref]] };
     },
     async Kanban() {
       const source = tracker();
-      if (!source) return { sections: [], empty: "Kanban tidak dipakai. Ubah di menu Setting." };
-      const head = (t: Task) => [t.list?.name, t.priority?.priority].filter(Boolean).join(" · ");
-      return { sections: (await board(source)).map(([status, tasks]) => [status, tasks.map((t) => ({ ...t, title: t.name })), head]) };
+      if (!source) return { sections: [], empty: t("board.kanbanOff") };
+      const head = (task: Task) => [task.list?.name, task.priority?.priority].filter(Boolean).join(" · ");
+      return { sections: (await board(source)).map(([status, tasks]) => [status, tasks.map((task) => ({ ...task, title: task.name })), head]) };
     },
     async Ringkasan() {
       const [collected, { agents: workers }] = await Promise.all([summary.collect(), api("agent", "list")]);
@@ -552,25 +560,32 @@ function ui() {
   }
 
   function panel(width: number, height: number) {
-    const body = VIEWS[view()]?.(width) ?? [line("Belum terhubung.", DIM)];
+    const body = VIEWS[view()]?.(width) ?? [line(t("common.notConnected"), DIM)];
     if (input) {
-      body.push(gap, line(`${input.label}  (Enter kirim, Esc batal)`, WARN), ...wrap(`${input.text}▌`, width).map((t) => line(t, "0")));
+      body.push(gap, ...wrap(`${input.label}  ${t("input.hint")}`, width).map((row) => line(row, WARN)), ...wrap(`${input.text}▌`, width).map((row) => line(row, "0")));
     }
-    const head = [gap, line(view(), ACCENT), gap];
+    const head = [gap, line(active === null ? "" : t(ITEMS[active][2]), ACCENT), gap];
     const visible = Math.max(0, height - head.length);
     scroll = Math.max(0, Math.min(scroll, body.length - visible));
     return [...head, ...body.slice(scroll, scroll + visible)];
   }
 
   function draw() {
+    // Another language was picked, here or in another menu: fetch and word everything afresh.
+    if (spoken !== language()) {
+      spoken = language();
+      data = {};
+      vpn = fileError = musicError = null;
+      load(view());
+    }
     const width = process.stdout.columns || FOLDED;
     const height = process.stdout.rows || 24;
     const unread: Record<string, number> = { Inbox: 0, Files: 0 };
     for (const note of inbox) if (note.unread) unread[note.attachments.length ? "Files" : "Inbox"]++;
     const menu = [""];
     step = height > ITEMS.length * 2 ? 2 : 1;
-    for (const [i, [icon, name]] of ITEMS.entries()) {
-      const label = `  ${icon}  ${name}${unread[name] ? ` •${unread[name]}` : ""}`;
+    for (const [i, [icon, name, key]] of ITEMS.entries()) {
+      const label = `  ${icon}  ${t(key)}${unread[name] ? ` •${unread[name]}` : ""}`;
       menu.push(i === active ? paint(`${ACCENT};48;2;46;28;19`, label.padEnd(FOLDED - 2)) : paint(DIM, label));
       if (step === 2) menu.push("");
     }

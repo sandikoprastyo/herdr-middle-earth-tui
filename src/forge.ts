@@ -4,6 +4,7 @@ import type { Failure, Forge, ForgeItem, Waiting } from "./types.ts";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import * as config from "./config.ts";
+import { t } from "./i18n.ts";
 
 const run = promisify(execFile);
 const LIMIT = 100;
@@ -18,13 +19,13 @@ async function cli(command: string, args: string[], loginHint: string) {
     return stdout;
   } catch (caught) {
     const error = caught as Failure;
-    if (error.code === "ENOENT") throw new Error(`${command} belum terpasang.`);
+    if (error.code === "ENOENT") throw new Error(t("error.notInstalled", { command }));
     const why = `${error.stderr ?? error.message}`;
     if (/no such host|dial tcp|timeout|ETIMEDOUT|error connecting/i.test(why) || error.killed) {
-      throw Object.assign(new Error("Server tidak terjangkau. Cek jaringan atau VPN, lalu muat ulang."), { offline: true });
+      throw Object.assign(new Error(t("error.unreachable")), { offline: true });
     }
-    if (/401|not logged|auth login|authentication|GH_TOKEN/i.test(why)) throw new Error(`Belum login. Jalankan di terminal: ${loginHint}`);
-    throw new Error(`${command} gagal: ${why.trim().split("\n").pop()}`);
+    if (/401|not logged|auth login|authentication|GH_TOKEN/i.test(why)) throw new Error(t("error.login", { hint: loginHint }));
+    throw new Error(t("error.commandFailed", { command, why: why.trim().split("\n").pop()! }));
   }
 }
 
@@ -48,8 +49,8 @@ function gitlab(): Forge {
     pulls: () => list("merge_requests", `state=opened&order_by=updated_at&per_page=${LIMIT}`, mine),
     issues: (state) => list("issues", `state=${state === "closed" ? "closed" : "opened"}&order_by=updated_at&per_page=${state === "closed" ? CLOSED_SHOWN : LIMIT}`, mine),
     createdSince: (date) => list("merge_requests", `state=all&created_after=${date.toISOString()}&per_page=${LIMIT}`, ["created_by_me"]),
-    waiting: async () => (await api(`todos?state=pending&per_page=${LIMIT}`)).map((t: any): Waiting =>
-      ({ kind: t.action_name, title: t.target?.title ?? t.body, url: t.target_url, project: t.project?.path ?? "" })),
+    waiting: async () => (await api(`todos?state=pending&per_page=${LIMIT}`)).map((todo: any): Waiting =>
+      ({ kind: todo.action_name, title: todo.target?.title ?? todo.body, url: todo.target_url, project: todo.project?.path ?? "" })),
   };
 }
 
@@ -76,7 +77,7 @@ function github(): Forge {
 const ADAPTERS: Record<string, () => Forge> = { glab: gitlab, gh: github };
 
 function forge(choice: string = config.load().forge): Forge {
-  if (!ADAPTERS[choice]) throw Object.assign(new Error("GitHub/GitLab belum dipilih. Atur di menu Setting."), { setup: true });
+  if (!ADAPTERS[choice]) throw Object.assign(new Error(t("error.noForge")), { setup: true });
   return ADAPTERS[choice]();
 }
 

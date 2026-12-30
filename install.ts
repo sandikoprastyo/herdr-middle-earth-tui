@@ -5,11 +5,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
+import TEXT from "./src/text.json" with { type: "json" };
 
 const fail = (message: string) => { console.error(`install: ${message}`); process.exit(1); };
-if (process.platform !== "win32") fail("baru mendukung Windows.");
+if (process.platform !== "win32") fail(TEXT["install.windowsOnly"].en);
 const [major, minor] = process.versions.node.split(".").map(Number);
-if (major < 22 || (major === 22 && minor < 18)) fail("butuh Node 22.18 atau lebih baru.");
+if (major < 22 || (major === 22 && minor < 18)) fail(TEXT["install.node"].en);
+const { t } = await import("./src/i18n.ts");
 
 const HERDR_DIR = path.join(process.env.APPDATA!, "herdr");
 const DATA = path.join(HERDR_DIR, "middle-earth");
@@ -20,8 +22,8 @@ const withHerdr = !process.argv.includes("--no-herdr");
 const run = (command: string, args: string[]) => execFileSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 const herdr = (...args: string[]) => run("herdr", args);
 const found = (command: string) => { try { run("where", [command]); return true; } catch { return false; } };
-if (withHerdr && !found("herdr")) fail("Herdr belum terpasang: https://herdr.dev");
-if (!found("git")) fail("git belum terpasang.");
+if (withHerdr && !found("herdr")) fail(t("install.herdr"));
+if (!found("git")) fail(t("install.git"));
 
 // Code is overwritten in place: open menus hold the folder, so Windows won't let it be removed.
 // Notes, settings and caches beside it are left alone.
@@ -118,7 +120,7 @@ for (const file of settingsFiles.filter((f) => fs.existsSync(f))) {
   const text = fs.readFileSync(file, "utf8");
   let settings;
   try { settings = JSON.parse(text); } catch {
-    console.log(`Tambahkan sendiri di Windows Terminal: font face "Cascadia Mono, ${FAMILY}" (${file} tidak bisa dibaca otomatis).`);
+    console.log(t("install.fontManual", { family: FAMILY, file }));
     continue;
   }
   const profiles = settings.profiles ?? (settings.profiles = {});
@@ -162,7 +164,7 @@ if (!hasProfile) {
       backgroundImage: path.join(DATA, "backdrop.png"), backgroundImageOpacity: 0.15, backgroundImageStretchMode: "uniformToFill",
     }],
   }, null, 2));
-  console.log("Profil Windows Terminal 'Herdr Middle-earth' dibuat. Restart Windows Terminal untuk melihatnya.");
+  console.log(t("install.profile"));
 }
 
 if (withHerdr) {
@@ -173,7 +175,7 @@ if (withHerdr) {
     herdr("server", "reload-config");
     panes = JSON.parse(herdr("pane", "list")).result.panes;
   } catch {
-    console.log("Herdr belum jalan: menu muncul di tab baru setelah dibuka.");
+    console.log(t("install.notRunning"));
   }
   // Reopen menus so they run the new code. A pane may close on its own meanwhile.
   const attempt = (job: () => unknown) => { try { job(); } catch {} };
@@ -183,5 +185,5 @@ if (withHerdr) {
   }
 }
 
-if (!found("omp")) console.log("Catatan: 'omp' tidak ditemukan. Inbox, Files, Buat daily, dan review butuh omp yang sudah login.");
-console.log(`Terpasang di ${APP}\nBuka menu dengan Ctrl+Alt+M, lalu atur gh/glab dan folder project di menu Setting.`);
+if (!found("omp")) console.log(t("install.omp"));
+console.log(t("install.done", { app: APP }));

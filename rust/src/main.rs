@@ -1,5 +1,7 @@
 //! `menu` draws the rail; `menu --toggle` and `menu --ensure` open or close it;
 //! `menu status` is Herdr's status line; `menu wiki <key>` is a page in its own tab.
+#[macro_use]
+mod text;
 mod console;
 mod data;
 mod herdr;
@@ -10,6 +12,7 @@ mod wiki;
 mod worker;
 
 fn main() {
+    text::reload();
     let mut args = std::env::args().skip(1);
     let result = match args.next().as_deref() {
         Some("--toggle") => herdr::toggle(),

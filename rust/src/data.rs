@@ -13,31 +13,45 @@ static LORE: LazyLock<(Vec<Entry>, Vec<Entry>)> = LazyLock::new(|| {
 const HERO_BASE: u32 = 0xee00;
 const REALM_BASE: u32 = 0xee80;
 
+/// The wiki text of one entry in one language. Names are never translated.
+pub struct Text {
+    pub title: String,
+    pub facts: Vec<(String, String)>,
+    pub story: Vec<String>,
+}
+
 pub struct Entry {
     pub key: String,
     pub name: String,
     pub icon: String,
-    pub title: String,
     pub rare: Option<String>,
     pub reserved: bool,
-    pub facts: Vec<(String, String)>,
-    pub story: Vec<String>,
+    /// English, then Indonesian.
+    texts: [Text; 2],
 }
 
 impl Entry {
     fn new(v: &Value) -> Self {
         let text = |v: &Value| v.as_str().unwrap_or("").to_string();
         let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+        let page = |v: &Value| Text {
+            title: text(&v["title"]),
+            facts: list(&v["facts"]).iter().map(|f| (text(&f[0]), text(&f[1]))).collect(),
+            story: list(&v["story"]).iter().map(text).collect(),
+        };
         Entry {
             key: text(&v["key"]),
             name: text(&v["name"]),
             icon: text(&v["icon"]),
-            title: text(&v["title"]),
             rare: v["rare"].as_str().map(String::from),
             reserved: v["reserved"].as_bool().unwrap_or(false),
-            facts: list(&v["facts"]).iter().map(|f| (text(&f[0]), text(&f[1]))).collect(),
-            story: list(&v["story"]).iter().map(text).collect(),
+            texts: [page(&v["en"]), page(&v["id"])],
         }
+    }
+
+    /// The wiki text in the chosen language.
+    pub fn text(&self) -> &Text {
+        &self.texts[crate::text::language()]
     }
 }
 
@@ -77,6 +91,11 @@ pub fn dir() -> PathBuf {
 
 pub fn read_json(path: &std::path::Path) -> Option<Value> {
     serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+/// Whether Setting has Indonesian chosen; English otherwise.
+pub fn indonesian() -> bool {
+    read_json(&dir().join("config.json")).is_some_and(|c| c["language"] == "id")
 }
 
 pub fn pixel_icons() -> bool {
