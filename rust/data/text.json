@@ -17,7 +17,6 @@
   "common.close": { "en": "Close", "id": "Tutup" },
   "common.back": { "en": "‹ All", "id": "‹ Semua" },
   "common.save": { "en": "Save", "id": "Simpan" },
-  "common.notConnected": { "en": "Not connected yet.", "id": "Belum terhubung." },
   "common.dialogFailed": { "en": "The picker window could not open.", "id": "Jendela pilih gagal dibuka." },
   "input.hint": { "en": "(Enter to send, Esc to cancel)", "id": "(Enter kirim, Esc batal)" },
 

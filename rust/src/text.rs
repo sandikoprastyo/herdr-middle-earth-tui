@@ -20,11 +20,6 @@ pub fn reload() -> bool {
     LANGUAGE.swap(next, Ordering::Relaxed) != next
 }
 
-#[cfg(test)]
-pub fn set(language: usize) {
-    LANGUAGE.store(language, Ordering::Relaxed);
-}
-
 const fn same(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
