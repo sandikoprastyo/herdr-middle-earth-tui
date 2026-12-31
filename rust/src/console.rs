@@ -170,15 +170,14 @@ pub fn keys(mut chunk: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// Parts `units`
- from the half of a surrogate pair at their end, which waits for the next read.
+/// Parts `units` from the half of a surrogate pair at their end, which waits for the next read.
 fn whole(units: &[u16]) -> (&[u16], u16) {
     match units {
         [rest @ .., high @ 0xd800..=0xdbff] => (rest, *high),
-        
         _ => (units, 0),
     }
 }
+
 /// Whether `read` has something to take, waiting up to `timeout` for it. Key releases, focus and
 /// mouse records are dropped: `read` would sit on them.
 pub fn ready(timeout: std::time::Duration) -> bool {

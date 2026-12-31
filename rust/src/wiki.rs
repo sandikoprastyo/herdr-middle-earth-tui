@@ -15,7 +15,7 @@ fn paint(style: &str, text: &str) -> String {
 }
 
 /// Two pixel rows per text row: the upper one is the glyph's colour, the lower its background.
-fn blocks(pixels: &Pixels) -> Vec<String> {
+pub(crate) fn blocks(pixels: &Pixels) -> Vec<String> {
     pixels
         .chunks(2)
         .map(|pair| {

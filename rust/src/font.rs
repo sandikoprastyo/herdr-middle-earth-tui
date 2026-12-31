@@ -96,7 +96,9 @@ fn checksum(bytes: &[u8]) -> u32 {
 fn drawings() -> Vec<(String, u32)> {
     let point = |entry, rare| data::icon(entry, rare, true).chars().next().map_or(0, u32::from);
     let heroes = data::heroes().iter().flat_map(|h| {
-        let rare = h.rare.is_some().then(|| (format!("{}-rare", h.key), point(h, true)));
+        // Gollum has no rare edition: the slot holds his other face, for the buddy.
+        let second = if h.key == "gollum" { Some("mean") } else { h.rare.as_ref().map(|_| "rare") };
+        let rare = second.map(|second| (format!("{}-{second}", h.key), point(h, true)));
         std::iter::once((h.key.clone(), point(h, false))).chain(rare)
     });
     heroes.chain(data::realms().iter().map(|r| (r.key.clone(), point(r, false)))).collect()
@@ -277,8 +279,9 @@ mod tests {
             let (offset, length) = (number(8), number(12));
             assert!(offset % 4 == 0 && offset + length <= font.len());
         }
-        // Heroes, their rare editions and the realms, two halves each.
+        // Heroes, their rare editions, Gollum's other face and the realms, two halves each.
         let rares = data::heroes().iter().filter(|h| h.rare.is_some()).count();
-        assert_eq!(drawings().len(), data::heroes().len() + rares + data::realms().len());
+        assert_eq!(drawings().len(), data::heroes().len() + rares + 1 + data::realms().len());
+        assert!(drawings().iter().all(|(name, _)| !sprite(name).is_empty()));
     }
 }

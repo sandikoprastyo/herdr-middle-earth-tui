@@ -4,16 +4,22 @@
 use super::*;
 use crate::brain::Brain;
 use crate::data::{self, Config};
+use crate::sprite::sprite;
 use crate::text::{at, fill};
 use crate::time;
 use crate::width::{cells, unpainted};
 use serde_json::{Value, json};
+use std::sync::LazyLock;
 
 /// The config values, and the names people see; Sméagol first, as the default.
 const MODES: [(&str, &str); 2] = [("smeagol", "Sméagol"), ("gollum", "Gollum")];
 /// Columns left of the divider.
 const WIDTH: usize = FOLDED - 1;
 const BUBBLE: usize = 5;
+/// Text rows of the drawing kept where the whole of it does not fit: the head, down to the eyes.
+const HEAD: usize = 4;
+/// Each mode's drawing as half-block rows.
+static ART: LazyLock<[Vec<String>; 2]> = LazyLock::new(|| ["gollum", "gollum-mean"].map(|name| crate::wiki::blocks(&sprite(name))));
 const STEP: Duration = Duration::from_millis(800);
 const FIRST: Duration = Duration::from_secs(4);
 const EVERY: Duration = Duration::from_secs(90);
@@ -92,8 +98,8 @@ impl Default for Buddy {
 }
 
 /// Where the buddy goes: only rows the menu leaves empty, or else the blank top row. Every free row
-/// is returned, so the previous position is wiped.
-fn float(height: usize, used: usize, face: &str, said: Option<&str>, frame: usize, width: usize) -> Vec<(usize, String)> {
+/// is returned, so the previous position is wiped. The drawing gives way to the words.
+fn float(height: usize, used: usize, art: &[String], face: &str, said: Option<&str>, frame: usize, width: usize) -> Vec<(usize, String)> {
     let pad = |text: String, style: &str| {
         let text = clip(&text, width);
         let space = " ".repeat(width.saturating_sub(cells(&text)));
@@ -118,15 +124,23 @@ fn float(height: usize, used: usize, face: &str, said: Option<&str>, frame: usiz
             *last = format!("{}…", clip(last, width - 2).trim_end_matches('…'));
         }
     }
-    let block = 1 + bubble.len();
+    let drawn = [art.len(), HEAD.min(art.len())].into_iter().find(|rows| rows + 1 + bubble.len() <= free).unwrap_or(0);
+    let block = drawn + 1 + bubble.len();
     // It drifts sideways, and up a row when there is one to spare.
     let lift = if free > block { frame / 2 % 2 } else { 0 };
     let top = height + 1 - block - lift;
     let mut rows: Vec<(usize, String)> = (used + 1..=height).map(|row| (row, " ".repeat(width))).collect();
     let drift = [0, 1, 2, 1][frame % 4];
-    rows[top - used - 1].1 = pad(format!("{}{face}", " ".repeat(drift)), ACCENT);
+    for (i, line) in art.iter().take(drawn).enumerate() {
+        let spare = WIDTH.saturating_sub(cells(line));
+        let left = drift.min(spare);
+        // The leading reset marks the row as painted, for `hit`.
+        rows[top - used - 1 + i].1 = format!("\x1b[0m{}{line}{}", " ".repeat(left), " ".repeat(spare - left));
+    }
+    let name = top - used - 1 + drawn;
+    rows[name].1 = pad(format!("{}{face}", " ".repeat(drift)), ACCENT);
     for (i, line) in bubble.into_iter().enumerate() {
-        rows[top - used + i].1 = pad(format!(" {line}"), DIM);
+        rows[name + 1 + i].1 = pad(format!(" {line}"), DIM);
     }
     rows
 }
@@ -160,7 +174,8 @@ impl Buddy {
     pub fn follow(&mut self, config: &Config) {
         self.on = config.buddy;
         self.mode = MODES.iter().position(|(value, _)| *value == config.buddy_mode).unwrap_or(0);
-        self.icon = data::find("gollum").map_or_else(String::new, |entry| data::icon(entry, false, config.pixel_icons));
+        // The font keeps Gollum's face where a hero's rare edition would be.
+        self.icon = data::find("gollum").map_or_else(String::new, |entry| data::icon(entry, self.mode == 1, config.pixel_icons));
     }
 
     /// Puts it on screen for a full draw; `used` is how many rows the menu takes.
@@ -178,9 +193,9 @@ impl Buddy {
         let said = if self.pending.is_some() { Some(t!("buddy.thinking")) } else { self.said.as_ref().map(|(text, _)| text.as_str()) };
         // Beside the icons there is room for the icon only; a remark would run into the panel.
         if self.width < WIDTH {
-            return float(height, self.used, &self.icon, None, self.frame, self.width);
+            return float(height, self.used, &[], &self.icon, None, self.frame, self.width);
         }
-        float(height, self.used, &face, said, self.frame, self.width)
+        float(height, self.used, &ART[self.mode], &face, said, self.frame, self.width)
     }
 
     /// Whether a click on `row` is on the buddy. A row either side counts, as it drifts up and
@@ -362,16 +377,37 @@ mod tests {
     #[test]
     fn floats_only_where_the_menu_is_not() {
         let said = "yakin, precious? kalau datanya kosong gimana? terus kalau servernya mati juga?";
-        for height in 1..40 {
+        for height in 1..60 {
             let step = if height > 22 { 2 } else { 1 };
             let used = 1 + ((height - 1) / step).min(11) * step;
-            for frame in 0..8 {
-                let rows = float(height, used, "🐟 Sméagol", Some(said), frame, WIDTH);
-                assert!(!rows.is_empty(), "{height}");
-                for (y, row) in rows {
-                    assert!((1..=height).contains(&y) && (y > used || y == 1), "{height}: row {y}");
-                    assert_eq!(cells(&row), WIDTH, "{height}: {row:?}");
+            for (art, said) in ART.iter().flat_map(|art| [(art, None), (art, Some(said))]) {
+                for frame in 0..8 {
+                    let rows = float(height, used, art, "🐟 Sméagol", said, frame, WIDTH);
+                    assert!(!rows.is_empty(), "{height}");
+                    for (y, row) in rows {
+                        assert!((1..=height).contains(&y) && (y > used || y == 1), "{height}: row {y}");
+                        assert_eq!(cells(&row), WIDTH, "{height}: {row:?}");
+                    }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn shows_all_of_the_drawing_or_the_head_or_none() {
+        let drawn = |height| float(height, 23, &ART[0], "Sméagol", None, 0, WIDTH).iter().filter(|(_, row)| row.contains(['▀', '▄'])).count();
+        assert_eq!(ART[0].len(), 7);
+        assert_ne!(ART[0], ART[1]);
+        assert_eq!((drawn(31), drawn(30), drawn(28), drawn(27), drawn(25)), (7, HEAD, HEAD, 0, 0));
+    }
+
+    #[test]
+    fn every_built_in_line_fits_the_bubble_whole() {
+        let keys = IDLE.iter().flatten().chain(&LATE).chain(&BLOCKED).chain(&DONE);
+        for key in keys {
+            for text in crate::text::TEXT[*key].1 {
+                let lines = wrap(&fill(text, &[("name", &"Galadriel")]), WIDTH - 1);
+                assert!(lines.len() <= BUBBLE, "{text}: {lines:?}");
             }
         }
     }
