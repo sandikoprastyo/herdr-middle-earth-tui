@@ -259,7 +259,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     }
 
     let tab = herdr::api(&["tab", "create", "--no-focus", "--cwd", &cwd, "--label", &name])?;
-    let pane = text(&tab["result"]["root_pane"]["pane_id"]).to_string();
+    let pane = text(&tab["root_pane"]["pane_id"]).to_string();
     if pane.is_empty() {
         return Err(format!("faramir: herdr gave no pane: {tab}"));
     }
