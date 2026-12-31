@@ -67,7 +67,7 @@ pub fn members() -> Value {
 }
 
 pub fn member_of<'a>(cast: &'a Value, agent: &Value) -> &'a Value {
-    &cast[status::key_of(agent)]
+    status::member_of(cast, agent)
 }
 
 pub fn card(agent: &Value, session: Option<&Session>, member: &Value, now: u64) -> Card {
@@ -100,9 +100,9 @@ pub fn root_of(dir: &Path) -> Option<&Path> {
 
 fn dirty(root: &Path) -> bool {
     crate::work::git_command(&root.to_string_lossy(), &["status", "--porcelain"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .is_ok_and(|out| out.status.success() && !out.stdout.trim_ascii().is_empty())
+        .ok()
+        .and_then(|mut git| git.creation_flags(CREATE_NO_WINDOW).output().ok())
+        .is_some_and(|out| out.status.success() && !out.stdout.trim_ascii().is_empty())
 }
 
 pub struct Conflict {

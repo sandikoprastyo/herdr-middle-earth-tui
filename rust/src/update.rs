@@ -143,10 +143,11 @@ pub fn start(exe: &Path) -> Result<(), String> {
 
 /// `hme-tui apply-update <exe>`: runs the downloaded program's installer and keeps why it failed.
 pub fn apply(exe: &Path) -> Result<(), String> {
-    let dir = data::dir();
-    // Two installs must not overlap.
-    let lock = std::fs::File::options().write(true).create(true).truncate(false).open(dir.join("update.lock")).map_err(|e| e.to_string())?;
-    lock.lock().map_err(|e| e.to_string())?;
+    apply_in(&data::dir(), exe)
+}
+
+fn apply_in(dir: &Path, exe: &Path) -> Result<(), String> {
+    // No lock here: the installer takes its own, which also covers one run by hand.
     let done = match proc::output(Command::new(exe).arg("install"), b"", Duration::from_secs(600)) {
         Ok(out) if out.ok => Ok(()),
         Ok(out) if out.timed_out => Err("install: timed out".to_string()),
@@ -155,7 +156,7 @@ pub fn apply(exe: &Path) -> Result<(), String> {
     };
     let _ = std::fs::remove_file(exe);
     if let Err(why) = &done {
-        save(&dir, "failed", json!(why));
+        save(dir, "failed", json!(why));
     }
     done
 }
@@ -229,6 +230,15 @@ mod tests {
             assert_eq!(got.unwrap_err(), "connection reset", "{broken}");
             assert!(empty(&dir), "{broken}");
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_apply_is_kept_even_when_the_old_lock_cannot_be_opened() {
+        let dir = folder("apply");
+        std::fs::create_dir_all(dir.join("update.lock")).unwrap();
+        assert!(apply_in(&dir, &dir.join("no-such.exe")).is_err());
+        assert!(take_failure(&dir).is_some_and(|why| why.contains("no-such.exe")));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

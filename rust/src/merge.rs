@@ -2,6 +2,7 @@
 //! would conflict, and the merge itself once confirmed. Looking never touches a working tree
 //! (`git merge-tree`), and nothing here pushes, forces, resets or removes anything.
 use crate::{proc, work};
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::Duration;
 
@@ -70,7 +71,7 @@ fn conflicts(repo: &str, base: &str, tip: &str) -> Result<Vec<String>, String> {
     let base = format!("refs/heads/{base}");
     let mut args: Vec<&str> = off.iter().flat_map(|o| ["-c", o.as_str()]).collect();
     args.extend(["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", &base, tip]);
-    let out = proc::output(&mut work::git_command(repo, &args), b"", Duration::from_secs(120)).map_err(|e| format!("git: {e}"))?;
+    let out = proc::output(&mut work::git_command(repo, &args)?, b"", Duration::from_secs(120)).map_err(|e| format!("git: {e}"))?;
     // The tree it built comes first; an exit of 1 with a tree means conflicts.
     let mut fields = out.stdout.split('\0').filter(|f| !f.trim().is_empty());
     if fields.next().is_none() {
@@ -102,10 +103,16 @@ fn blocker(source: &str, target: &str, tip: &str) -> Result<Option<String>, Stri
     if !clean(source)? {
         return Ok(Some(t!("merge.dirtySource", path = source)));
     }
-    // git overwrites an ignored file when a merge brings one of that name.
+    // git overwrites an ignored file when a merge brings one of that name. One the target tracks
+    // too (added on both sides) is git's to merge.
     let added = work::git(target, &["diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", &format!("HEAD...{tip}"), "--"])?;
-    let lost = added.split('\0').filter(|f| !f.is_empty()).find(|f| Path::new(target).join(f).symlink_metadata().is_ok());
-    Ok(lost.map(|file| t!("merge.overwrites", file = file)))
+    let there: Vec<&str> = added.split('\0').filter(|f| !f.is_empty() && Path::new(target).join(f).symlink_metadata().is_ok()).collect();
+    if there.is_empty() {
+        return Ok(None);
+    }
+    let tracked = work::git(target, &["ls-files", "-z"])?;
+    let tracked: HashSet<&str> = tracked.split('\0').collect();
+    Ok(there.into_iter().find(|f| !tracked.contains(f)).map(|file| t!("merge.overwrites", file = file)))
 }
 
 fn candidates(repo: &str, name: &str) -> Result<Vec<Candidate>, String> {
@@ -288,6 +295,19 @@ mod tests {
         let c = found(&main).remove(0);
         assert!(c.blocked.is_some() && run(&c).is_err());
         assert_eq!(std::fs::read_to_string(main.join("local.env")).unwrap(), "mine");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_file_both_sides_added_alike_is_merged() {
+        let (dir, main) = scratch("both", &["feat"]);
+        commit(&dir.join("feat"), "same.txt", "alike\n");
+        // Something of main's own first, so the two commits of same.txt are not one and the same.
+        commit(&main, "own.txt", "main\n");
+        commit(&main, "same.txt", "alike\n");
+        let c = found(&main).remove(0);
+        assert!(c.mergeable(), "{:?} {:?}", c.conflicts, c.blocked);
+        run(&c).unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 

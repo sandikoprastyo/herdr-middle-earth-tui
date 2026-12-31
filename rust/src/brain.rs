@@ -316,7 +316,8 @@ impl Brain {
             }
         }
         let prompt = prompt.replace('@', BREAK);
-        let system_file = cwd.join(format!(".system-{}.md", std::process::id()));
+        // Not ".md": the folder is the inbox, where that is a note.
+        let system_file = cwd.join(format!(".system-{}.txt", std::process::id()));
         // agy takes its folder as the workspace, so it gets an empty one of its own.
         let empty = matches!(self, Brain::Agy).then(|| std::env::temp_dir().join(format!("hme-agy-{}", std::process::id())));
         if let Some(dir) = &empty {

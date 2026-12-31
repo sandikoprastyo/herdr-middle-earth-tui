@@ -103,6 +103,11 @@ enum Job {
     ExitIfAlone,
 }
 
+/// The line above a folded menu about a newer release; short, so the version is never cut.
+fn update_notice(latest: &str, rail: usize) -> String {
+    if rail == ICONS { " ↑•".into() } else { format!("  ↑ v{latest}") }
+}
+
 fn paint(style: &str, text: &str) -> String {
     format!("\x1b[{style}m{text}\x1b[0m")
 }
@@ -491,7 +496,7 @@ impl Ui {
         let head = if self.opening() {
             Some(format!("  {}", t!("menu.opening")))
         } else {
-            self.update.latest.as_ref().map(|latest| if rail == ICONS { " ↑•".into() } else { format!("  ↑ Update {latest}") })
+            self.update.latest.as_ref().map(|latest| update_notice(latest, rail))
         };
         let mut menu = vec![head.map_or_else(String::new, |head| paint(WARN, &clip(&head, rail - 1)))];
         self.step = if height > ITEMS.len() * 2 + self.den() { 2 } else { 1 };
@@ -882,6 +887,12 @@ mod tests {
         ui.click(3, 1);
         assert_eq!(ui.view(), "Setting");
         assert!(ui.panel(40, 30).iter().any(|l| l.act.is_some() && l.text.contains("999.0.0")));
+    }
+
+    #[test]
+    fn the_update_notice_fits_the_folded_menu_whole() {
+        let notice = super::update_notice("10.12.14", super::FOLDED);
+        assert!(super::clip(&notice, super::FOLDED - 1).ends_with("v10.12.14"), "{notice}");
     }
 
     #[test]

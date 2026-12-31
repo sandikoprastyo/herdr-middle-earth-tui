@@ -18,11 +18,12 @@ const WEEK_MS: i64 = 7 * 86_400_000;
 /// The settings the repo itself has that name a program git would start (a filter, a signature
 /// checker, a merge driver, a hook), each with what to use instead: my own value, else a harmless
 /// one. A filter or hook I set up myself, such as LFS, keeps running.
-fn repo_programs(repo: &str) -> Vec<(String, String)> {
+fn repo_programs(repo: &str) -> Result<Vec<(String, String)>, String> {
     let pattern = r"^(filter\..*\.(clean|smudge|process|required)|gpg\.(.*\.)?program|gpg\.ssh\.defaultkeycommand|merge\..*\.driver|hook\..*\.command)$";
     let mut command = proc::command("git");
     command.args(["-C", repo, "config", "-z", "--show-scope", "--get-regexp", pattern]);
-    let Ok(out) = proc::output(&mut command, b"", Duration::from_secs(30)) else { return Vec::new() };
+    let out = proc::output(&mut command, b"", Duration::from_secs(30)).map_err(|e| format!("git: {e}"))?;
+    listed(&out)?;
     let mut mine = std::collections::HashMap::new();
     let mut theirs: Vec<&str> = Vec::new();
     let mut fields = out.stdout.split('\0');
@@ -55,12 +56,22 @@ fn repo_programs(repo: &str) -> Vec<(String, String)> {
             };
             (key.to_string(), harmless.to_string())
         })
+        .map(Ok)
         .collect()
+}
+
+/// Whether that listing can be trusted. Exit 1 is git for "nothing matches"; after any other end
+/// a program the repo names may be missing from the list, so no git command may run.
+fn listed(out: &proc::Output) -> Result<(), String> {
+    if !out.timed_out && (out.ok || out.code == Some(1)) {
+        return Ok(());
+    }
+    Err(format!("git config: {}", if out.timed_out { "timed out" } else { out.stderr.trim() }))
 }
 
 /// git on a repo nobody vetted: its settings and hooks must not start programs, and a file name
 /// is a name, never a pattern.
-pub fn git_command(repo: &str, args: &[&str]) -> Command {
+pub fn git_command(repo: &str, args: &[&str]) -> Result<Command, String> {
     let mut command = proc::command("git");
     command.arg("--literal-pathspecs");
     // A partial clone fetches what it lacks from a remote the repo names, with a program the repo
@@ -77,7 +88,7 @@ pub fn git_command(repo: &str, args: &[&str]) -> Command {
     })
     .find_map(|(at, verb)| Some((at, verb?)))
     else {
-        return command;
+        return Ok(command);
     };
     command.args(&args[..=at]);
     if matches!(verb, "diff" | "log") {
@@ -90,9 +101,9 @@ pub fn git_command(repo: &str, args: &[&str]) -> Command {
     command.args(&args[at + 1..]);
     // These only read, as used here: no hook, filter or signature check runs for them. Any other
     // verb may change the index or a ref, which is enough for a hook.
-    if !matches!(verb, "rev-parse" | "rev-list" | "for-each-ref" | "symbolic-ref" | "config" | "worktree" | "branch" | "cat-file" | "log") {
+    if !matches!(verb, "rev-parse" | "rev-list" | "for-each-ref" | "symbolic-ref" | "config" | "worktree" | "branch" | "cat-file" | "log" | "ls-tree") {
         // By environment: a name with "=" in it can't be written as `-c name=value`.
-        let settings = repo_programs(repo);
+        let settings = repo_programs(repo)?;
         if !settings.is_empty() {
             command.env("GIT_CONFIG_COUNT", settings.len().to_string());
             for (n, (key, value)) in settings.iter().enumerate() {
@@ -100,11 +111,11 @@ pub fn git_command(repo: &str, args: &[&str]) -> Command {
             }
         }
     }
-    command
+    Ok(command)
 }
 
 pub fn git(repo: &str, args: &[&str]) -> Result<String, String> {
-    let out = proc::output(&mut git_command(repo, args), b"", Duration::from_secs(120)).map_err(|e| format!("git: {e}"))?;
+    let out = proc::output(&mut git_command(repo, args)?, b"", Duration::from_secs(120)).map_err(|e| format!("git: {e}"))?;
     if !out.ok {
         return Err(format!("Command failed: git -C {repo} {}\n{}", args.join(" "), out.stderr.trim()));
     }
@@ -269,12 +280,34 @@ pub fn diff(repo: &str, file: &ChangedFile) -> Result<Vec<String>, String> {
 }
 
 /// A private key's changed middle lines carry no header, so the whole file is looked at: as it
-/// is now and as each of `revs` has it.
+/// is now and as each of `revs` has it. True too for a file that can't be looked at (too large,
+/// unreadable, git fails): it may hold one.
 pub fn holds_key(repo: &str, file: &str, revs: &[&str]) -> bool {
     let full = Path::new(repo).join(file);
-    let now = std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_file() && m.len() <= MAX_KEY_FILE_BYTES)
-        && std::fs::read(&full).is_ok_and(|bytes| secrets::key(&String::from_utf8_lossy(&bytes)));
-    now || revs.iter().any(|rev| git(repo, &["cat-file", "blob", &format!("{rev}:{file}")]).is_ok_and(|text| secrets::key(&text)))
+    let now = match std::fs::symlink_metadata(&full) {
+        // A link or a folder has no content of its own in a diff.
+        Ok(m) if !m.is_file() => false,
+        Ok(m) => m.len() > MAX_KEY_FILE_BYTES || std::fs::read(&full).map_or(true, |bytes| secrets::key(&String::from_utf8_lossy(&bytes))),
+        // Deleted: only the revisions have it.
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    };
+    now || revs.iter().any(|rev| key_at(repo, file, rev).unwrap_or(true))
+}
+
+fn key_at(repo: &str, file: &str, rev: &str) -> Result<bool, String> {
+    if let Err(error) = git(repo, &["rev-parse", "--verify", "-q", &format!("{rev}^{{commit}}")]) {
+        // Before the first commit there is nothing HEAD has.
+        let unborn = rev == "HEAD" && git(repo, &["symbolic-ref", "-q", "HEAD"]).is_ok();
+        return if unborn { Ok(false) } else { Err(error) };
+    }
+    // "<mode> <type> <object> <size>\t<path>", or nothing when the revision lacks the file.
+    let entry = git(repo, &["ls-tree", "-l", "-z", rev, "--", file])?;
+    let mut fields = entry.split_whitespace().skip(1);
+    if fields.next() != Some("blob") {
+        return Ok(false);
+    }
+    let size: u64 = fields.nth(1).and_then(|size| size.parse().ok()).ok_or("git ls-tree: size?")?;
+    Ok(size > MAX_KEY_FILE_BYTES || secrets::key(&git(repo, &["cat-file", "blob", &format!("{rev}:{file}")])?))
 }
 
 fn write_review(note: &Path) -> Result<(), String> {
@@ -661,6 +694,34 @@ mod tests {
         setup(&path, &["stash"]);
         assert_eq!(repo_today(&path).unwrap().commits, ["first"]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn no_git_command_runs_when_the_repos_programs_cannot_be_listed() {
+        let out = |ok, code, timed_out| proc::Output { ok, code, timed_out, stdout: String::new(), stderr: "bad config".into() };
+        assert!(listed(&out(true, Some(0), false)).is_ok() && listed(&out(false, Some(1), false)).is_ok());
+        for broken in [out(false, Some(128), false), out(false, Some(129), false), out(false, None, true), out(false, Some(0), false)] {
+            assert!(listed(&broken).is_err());
+        }
+        let (dir, path) = repo("broken", &[]);
+        std::fs::write(dir.join(".git/config"), "[core\n").unwrap();
+        assert!(repo_programs(&path).is_err() && git_command(&path, &["status"]).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_looked_into_counts_as_holding_a_key() {
+        let big = "x\n".repeat(600_000);
+        let (dir, path) = repo("unlooked", &[("big.txt", &big), ("small.txt", "one\n")]);
+        assert!(holds_key(&path, "big.txt", &[]), "too large now");
+        std::fs::write(dir.join("big.txt"), "short now\n").unwrap();
+        assert!(holds_key(&path, "big.txt", &["HEAD"]), "too large in the commit");
+        std::fs::remove_file(dir.join("small.txt")).unwrap();
+        assert!(!holds_key(&path, "small.txt", &["HEAD"]), "deleted");
+        std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+        assert!(!holds_key(&path, "new.txt", &["HEAD"]), "not committed yet");
+        assert!(holds_key(&path, "new.txt", &["no-such-rev"]), "git cannot say");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

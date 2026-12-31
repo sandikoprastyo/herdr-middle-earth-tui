@@ -40,6 +40,8 @@ const LANGUAGES: [(&str, &str); 2] = [("en", "English"), ("id", "Bahasa Indonesi
 pub struct Wanted {
     pub agents: Vec<&'static Program>,
     pub forge: Option<&'static Program>,
+    /// The person wants no git host.
+    pub no_forge: bool,
     pub kanban: Option<&'static str>,
     pub language: Option<&'static str>,
     /// Install what is missing without asking.
@@ -303,6 +305,24 @@ enum Step {
     Confirm,
 }
 
+// In the menus each list ends with a row for using none.
+pub fn forge_row(saved: &str) -> usize {
+    if saved == "none" { FORGES.len() } else { FORGES.iter().position(|f| f.name == saved).unwrap_or(0) }
+}
+
+pub fn kanban_row(saved: &str) -> usize {
+    if saved == "none" { KANBANS.len() } else { KANBANS.iter().position(|k| k.0 == saved).unwrap_or(0) }
+}
+
+pub fn pick_forge(wanted: &mut Wanted, row: usize) {
+    wanted.forge = FORGES.get(row);
+    wanted.no_forge = wanted.forge.is_none();
+}
+
+pub fn pick_kanban(wanted: &mut Wanted, row: usize) {
+    wanted.kanban = Some(KANBANS.get(row).map_or("none", |k| k.0));
+}
+
 /// Walks through whatever the flags left open, forth and back, until confirmed. False when the
 /// person cancels.
 pub fn ask(wanted: &mut Wanted, herdr: bool) -> bool {
@@ -318,8 +338,8 @@ pub fn ask(wanted: &mut Wanted, herdr: bool) -> bool {
     // Kept while moving between steps, so going back shows what was picked.
     let mut language = usize::from(now.language == "id");
     let mut agents: Vec<usize> = (0..AGENTS.len()).filter(|i| have_agent[*i]).collect();
-    let mut forge = FORGES.iter().position(|f| f.name == now.forge).unwrap_or(0);
-    let mut kanban = KANBANS.iter().position(|k| k.0 == now.kanban).unwrap_or(0);
+    let mut forge = forge_row(&now.forge);
+    let mut kanban = kanban_row(&now.kanban);
     let mut at = 0;
     loop {
         // One step to a screen, so going back leaves nothing stale above.
@@ -335,12 +355,12 @@ pub fn ask(wanted: &mut Wanted, herdr: bool) -> bool {
                 select(above, &step(2, t!("wizard.agent")), &rows, &agents, true, back)
             }
             Step::Git => {
-                let rows: Vec<_> = FORGES.iter().zip(have_forge).map(|(f, have)| (f.label, state(have))).collect();
+                let rows: Vec<_> = FORGES.iter().zip(have_forge).map(|(f, have)| (f.label, state(have))).chain([(t!("settings.none"), String::new())]).collect();
                 select(above, &step(3, t!("wizard.git")), &rows, &[forge], false, back)
             }
             Step::Kanban => {
                 let hints = [t!("wizard.jira"), t!("wizard.clickup"), t!("wizard.trello")];
-                let rows: Vec<_> = KANBANS.iter().zip(hints).map(|((_, label), hint)| (*label, hint.to_string())).collect();
+                let rows: Vec<_> = KANBANS.iter().zip(hints).map(|((_, label), hint)| (*label, hint.to_string())).chain([(t!("settings.none"), String::new())]).collect();
                 select(above, &step(4, "Kanban"), &rows, &[kanban], false, back)
             }
             Step::Confirm => {
@@ -349,10 +369,10 @@ pub fn ask(wanted: &mut Wanted, herdr: bool) -> bool {
                     wanted.agents = agents.iter().map(|i| &AGENTS[*i]).collect();
                 }
                 if steps.contains(&Step::Git) {
-                    wanted.forge = Some(&FORGES[forge]);
+                    pick_forge(wanted, forge);
                 }
                 if steps.contains(&Step::Kanban) {
-                    wanted.kanban = Some(KANBANS[kanban].0);
+                    pick_kanban(wanted, kanban);
                 }
                 let rows = [t!("wizard.go"), t!("wizard.back"), t!("wizard.cancel")].map(|label| (label, String::new()));
                 let above = || {
@@ -396,8 +416,8 @@ fn summary(wanted: &Wanted, herdr: bool) {
         }
     };
     row("Agent CLI", wanted.agents.iter().map(|a| a.label).collect::<Vec<_>>().join(", "));
-    row("Git", wanted.forge.map_or("", |f| f.label).into());
-    row("Kanban", KANBANS.iter().find(|k| Some(k.0) == wanted.kanban).map_or("", |k| k.1).into());
+    row("Git", wanted.forge.map_or(if wanted.no_forge { t!("settings.none") } else { "" }, |f| f.label).into());
+    row("Kanban", KANBANS.iter().find(|k| Some(k.0) == wanted.kanban).map_or(if wanted.kanban == Some("none") { t!("settings.none") } else { "" }, |k| k.1).into());
     let missing: Vec<_> = needed(wanted, herdr).into_iter().filter(|p| !found(p.name)).collect();
     if !missing.is_empty() {
         println!("\n{}", cut(&paint(GOLD, &format!("  {}", t!("wizard.commands"))), width));

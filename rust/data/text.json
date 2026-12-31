@@ -73,7 +73,8 @@
   "file.pick": { "en": "+ Choose a file", "id": "+ Pilih file" },
   "file.drop": { "en": "+ Drop a file here", "id": "+ Tarik file ke sini" },
   "file.dropLabel": { "en": "Drop a file on this pane, then press Enter", "id": "Tarik file ke pane ini, lalu Enter" },
-  "file.warning": { "en": "File contents are sent to the model. Do not upload confidential data or credentials.", "id": "Isi file dikirim ke model. Jangan unggah data rahasia atau kredensial." },
+  "file.warning": { "en": "File contents are sent to the model. Do not upload confidential data or credentials. PDF, Office files and pictures are not checked for secrets.", "id": "Isi file dikirim ke model. Jangan unggah data rahasia atau kredensial. PDF, file Office, dan gambar tidak diperiksa isinya." },
+  "file.secret": { "en": "Not attached: it looks like it holds a password, token or key.", "id": "Tidak dilampirkan: isinya seperti memuat password, token, atau key." },
   "file.none": { "en": "No files yet.", "id": "Belum ada file." },
   "file.dialog": { "en": "Choose a file for Gandalf", "id": "Pilih file buat Gandalf" },
   "file.filter": { "en": "Documents and images", "id": "Dokumen dan gambar" },
@@ -349,6 +350,11 @@
   "install.profile": { "en": "Windows Terminal profile 'Herdr Middle-earth' created. Restart Windows Terminal to see it.", "id": "Profil Windows Terminal 'Herdr Middle-earth' dibuat. Restart Windows Terminal untuk melihatnya." },
   "install.notRunning": { "en": "Herdr is not running: the menu appears in new tabs once it is opened.", "id": "Herdr belum jalan: menu muncul di tab baru setelah dibuka." },
   "install.brain": { "en": "Note: '{program}' was not found. Inbox, Files, Write daily and review need it, signed in.", "id": "Catatan: '{program}' tidak ditemukan. Inbox, Files, Buat daily, dan review butuh program itu dalam keadaan login." },
+  "install.config": { "en": "config.toml was changed: its [ui] and [theme] settings were replaced. The file from before is {file}", "id": "config.toml diubah: setelan [ui] dan [theme] diganti. File sebelumnya ada di {file}" },
+  "install.configRejected": { "en": "{file} was not changed: Herdr rejects the edited version. Check it with `herdr config check`.", "id": "{file} tidak diubah: versi hasil edit ditolak Herdr. Cek dengan `herdr config check`." },
+  "install.linkFailed": { "en": "Linking the plugin failed: {error}\nLink it yourself: herdr plugin link \"{app}\"", "id": "Gagal menautkan plugin: {error}\nTautkan sendiri: herdr plugin link \"{app}\"" },
+  "install.reloadFailed": { "en": "Herdr could not reload: {error}", "id": "Herdr gagal reload: {error}" },
+  "install.ensureFailed": { "en": "The menu could not be reopened in pane {pane}: {error}", "id": "Menu gagal dibuka lagi di pane {pane}: {error}" },
   "install.done": { "en": "Installed in {app}\nOpen the menu with Ctrl+Alt+M, then set gh/glab and your project folder in the Settings menu.", "id": "Terpasang di {app}\nBuka menu dengan Ctrl+Alt+M, lalu atur gh/glab dan folder project di menu Setting." },
 
   "prompt.gandalf": {

@@ -573,25 +573,28 @@ pub fn tracker() -> Result<Option<Tracker>, Fail> {
 
 /// (status, tasks) in workflow order: open first, done and closed last and cut to the newest few.
 pub fn board(tasks: Vec<Task>) -> Vec<(String, Vec<Task>)> {
-    let mut columns: Vec<(String, f64, bool, Vec<Task>)> = Vec::new();
+    let mut columns: Vec<(String, Vec<Task>)> = Vec::new();
     for task in tasks {
         let name = task.status.to_uppercase();
-        let base = if task.finished() { 1000.0 } else if task.kind == "open" { 0.0 } else { 500.0 };
         match columns.iter_mut().find(|c| c.0 == name) {
-            Some(column) => column.3.push(task),
-            None => columns.push((name, base + task.order, task.finished(), vec![task])),
+            Some(column) => column.1.push(task),
+            None => columns.push((name, vec![task])),
         }
     }
-    columns.sort_by(|a, b| a.1.total_cmp(&b.1));
+    // A column is a finished one only when all in it is: one ticked Trello card does not make its
+    // list Done.
+    let place = |tasks: &[Task]| {
+        let first = tasks.iter().find(|t| !t.finished()).unwrap_or(&tasks[0]);
+        let base = if first.finished() { 1000.0 } else if first.kind == "open" { 0.0 } else { 500.0 };
+        base + first.order
+    };
+    columns.sort_by(|a, b| place(&a.1).total_cmp(&place(&b.1)));
+    for (_, tasks) in &mut columns {
+        if tasks.iter().all(Task::finished) {
+            tasks.truncate(10);
+        }
+    }
     columns
-        .into_iter()
-        .map(|(name, _, finished, mut tasks)| {
-            if finished {
-                tasks.truncate(10);
-            }
-            (name, tasks)
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -609,6 +612,17 @@ mod curl_tests {
         assert!(tasks.iter().filter(|t| t.finished()).all(|t| t.done.is_some()));
         let columns: Vec<String> = board(tasks.into_iter().filter(|t| !t.finished()).collect()).into_iter().map(|c| c.0).collect();
         assert_eq!(columns, ["TO DO", "DOING"]);
+    }
+
+    #[test]
+    fn one_ticked_card_does_not_finish_its_list() {
+        let boards = serde_json::json!([{ "name": "App", "lists": [{ "id": "a", "name": "To Do" }, { "id": "b", "name": "Doing" }, { "id": "c", "name": "Later" }] }]);
+        let card = |i: usize, list: &str, ticked: bool| serde_json::json!({ "name": format!("c{i}"), "idList": list, "dueComplete": ticked, "dateLastActivity": format!("2026-12-{:02}T00:00:00.000Z", 28 - i) });
+        // The ticked card is the newest, so it comes first.
+        let cards: Vec<_> = (0..13).map(|i| card(i, "b", i == 0)).chain([card(20, "c", false)]).collect();
+        let columns = board(trello_board(&boards, &serde_json::json!(cards)));
+        let seen: Vec<_> = columns.iter().map(|(name, tasks)| (name.as_str(), tasks.len())).collect();
+        assert_eq!(seen, [("DOING", 13), ("LATER", 1)]);
     }
 
     #[test]

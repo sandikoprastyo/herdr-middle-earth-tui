@@ -1,13 +1,28 @@
 //! The notice of a newer release, and the clicks that look for one and install it.
 use super::*;
 use crate::{time, update};
+use std::time::{Duration, Instant};
+
+/// Past the download and the installer's own time limit: whatever was under way has died.
+const BUSY_FOR: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Default)]
 pub struct State {
     /// A release newer than this program.
     pub latest: Option<String>,
-    /// A look or an install is under way.
-    busy: bool,
+    /// When the look or install under way began.
+    busy: Option<Instant>,
+}
+
+impl State {
+    /// True when nothing is under way, and notes that something now is.
+    fn start(&mut self, now: Instant) -> bool {
+        if self.busy.is_some_and(|at| now.duration_since(at) < BUSY_FOR) {
+            return false;
+        }
+        self.busy = Some(now);
+        true
+    }
 }
 
 impl Ui {
@@ -16,7 +31,7 @@ impl Ui {
         let dir = data::dir();
         self.update.latest = update::available(&dir);
         if let Some(why) = update::take_failure(&dir) {
-            self.update.busy = false;
+            self.update.busy = None;
             self.say(t!("update.failed", why = why), BAD);
         }
         if update::due(&dir, time::now_ms()) {
@@ -25,14 +40,14 @@ impl Ui {
     }
 
     fn check_update(&mut self) {
-        if std::mem::replace(&mut self.update.busy, true) {
+        if !self.update.start(Instant::now()) {
             return;
         }
         self.say(t!("update.checking"), DIM);
         self.background(
             || update::check(&data::dir(), update::redirect),
             |ui, found| {
-                ui.update.busy = false;
+                ui.update.busy = None;
                 match found {
                     Ok(latest) => {
                         match &latest {
@@ -49,7 +64,7 @@ impl Ui {
 
     fn install_update(&mut self) {
         let Some(latest) = self.update.latest.clone() else { return };
-        if std::mem::replace(&mut self.update.busy, true) {
+        if !self.update.start(Instant::now()) {
             return;
         }
         self.say(t!("update.downloading", latest = latest), DIM);
@@ -59,7 +74,7 @@ impl Ui {
                 // Stays busy: the installer closes this menu and opens the new one.
                 Ok(()) => ui.say(t!("update.installing"), GOOD),
                 Err(why) => {
-                    ui.update.busy = false;
+                    ui.update.busy = None;
                     ui.say(t!("update.failed", why = why), BAD);
                 }
             },
@@ -81,5 +96,17 @@ impl Ui {
         }
         out.push(gap());
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_install_that_died_does_not_stay_under_way() {
+        let (mut state, now) = (State::default(), Instant::now());
+        assert!(state.start(now) && !state.start(now + BUSY_FOR / 2));
+        assert!(state.start(now + BUSY_FOR));
     }
 }

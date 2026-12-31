@@ -2,6 +2,34 @@
 
 What changed in each version of `hme-tui`, for the people who use it. Downloads are on the [Releases](https://github.com/sandikoprastyo/herdr-middle-earth-tui/releases) page.
 
+## 1.6.5 - 2026-12-31
+
+### Fixed
+
+- Auto report and the second look work for turns started with a slash command such as `/gandalf` or `/task`. A compaction or an interrupt no longer moves the start of a turn.
+- A new agent in a pane no longer announces the previous one's turn as done, and an agent first seen already working gets its report.
+- Two panes on one session no longer announce "done" every few seconds.
+- A file added with the same content on both branches no longer blocks a merge.
+- One ticked Trello card no longer makes its whole list look Done.
+- Running the installer again keeps "not used" for the git host and the kanban; the installer now offers it.
+- No more "(empty note)" in the Inbox while Gandalf answers.
+- The update notice shows the whole version, and a conflicting file keeps its name in a narrow panel.
+- A failed update is always reported, and the update button comes back if an install dies.
+- The installer says why it could not link or reload the plugin and which menu did not reopen.
+
+### Security
+
+- No git command runs on a repo whose settings cannot be read first.
+- A time limit now also ends programs that close their output and stay, and what they started.
+- The secret filter knows more shapes (unquoted values in `.env` and YAML, API keys, AWS temporary keys, Hugging Face tokens, bearer headers, webhooks), and an attached text file that holds one is refused. PDF, Office files and pictures are not checked.
+- A file that is too large or cannot be read is left out of reviews, because it may hold a private key.
+- Release builds run without write access, with actions pinned to commits.
+
+### Changed
+
+- Only one install or uninstall runs at a time.
+- The installer shows where your old `config.toml` is kept, and does not write one that Herdr rejects.
+
 ## 1.6.4 - 2026-12-31
 
 ### Changed

@@ -123,6 +123,67 @@ fn the_second_look_keeps_a_token_from_the_model() {
     assert!(read(&note).contains("looks fine"));
 }
 
+#[test]
+fn a_turn_already_under_way_when_first_seen_has_a_beginning() {
+    let sandbox = Sandbox::new("began");
+    sandbox.write("agents.json", r#"{"result":{"agents":[{"pane_id":"w1:p1","terminal_id":"t1","workspace_id":"w1","agent":"opencode","agent_status":"working"}]}}"#);
+    sandbox.write(
+        "bin/herdr.cmd",
+        "@echo off\r\nif \"%1\"==\"agent\" type \"%~dp0..\\agents.json\"\r\nif \"%1\"==\"workspace\" echo {\"result\":{\"workspaces\":[]}}\r\n",
+    );
+    std::fs::write(sandbox.data().join("usage.json"), r#"{"at":99999999999999,"text":""}"#).unwrap();
+    assert!(sandbox.command(&["status"]).output().unwrap().status.success());
+    let state = read(&sandbox.data().join("state.json"));
+    assert!(state.contains(r#""began":"#), "{state}");
+}
+
+/// Runs `install` in the sandbox against a Herdr that answers as `herdr` says, and gives back
+/// whether it succeeded and everything it printed.
+fn install(sandbox: &Sandbox, herdr: &str) -> (bool, String) {
+    for program in ["claude", "gh"] {
+        sandbox.write(&format!("bin/{program}.cmd"), "@exit /b 0\r\n");
+    }
+    sandbox.write("bin/herdr.cmd", &format!("@echo off\r\n{herdr}\r\nexit /b 0\r\n"));
+    let config = sandbox.0.join("appdata/herdr/config.toml");
+    std::fs::write(&config, "[ui]\nmine = 1\n").unwrap();
+    let mut command = sandbox.command(&["install", "--no-font", "--agent", "claude", "--git", "github", "--kanban", "jira"]);
+    let out = command.env_remove("HERDR_CONFIG_PATH").output().unwrap();
+    (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+}
+
+#[test]
+fn an_install_says_where_the_old_config_went_and_what_herdr_refused() {
+    let sandbox = Sandbox::new("reload");
+    let (ok, said) = install(
+        &sandbox,
+        "if \"%1 %2\"==\"server reload-config\" (echo the-reload-reason 1>&2& exit /b 1)\r\nif \"%1 %2\"==\"pane list\" echo {\"result\":{\"panes\":[{\"pane_id\":\"w9:p9\"}]}}\r\nif \"%1 %2\"==\"pane layout\" (echo no-layout 1>&2& exit /b 1)",
+    );
+    assert!(ok, "{said}");
+    assert!(said.contains("config.toml.bak-"), "where the old settings are: {said}");
+    assert!(said.contains("the-reload-reason") && !said.contains("is not running"), "{said}");
+    assert!(said.contains("w9:p9"), "the menu that did not reopen: {said}");
+}
+
+#[test]
+fn a_plugin_that_cannot_be_linked_says_how_to_do_it() {
+    let sandbox = Sandbox::new("link");
+    let (ok, said) = install(&sandbox, "if \"%1 %2\"==\"plugin link\" (echo locked 1>&2& exit /b 1)");
+    assert!(!ok && said.contains("herdr plugin link \""), "{said}");
+}
+
+#[test]
+fn an_uninstall_waits_while_an_install_is_running() {
+    let sandbox = Sandbox::new("lock");
+    let lock = std::fs::File::create(sandbox.data().join("install.lock")).unwrap();
+    lock.lock().unwrap();
+    let mut command = sandbox.command(&["uninstall", "--no-herdr", "--no-font"]);
+    let mut child = command.env_remove("HERDR_CONFIG_PATH").stdout(Stdio::null()).spawn().unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(child.try_wait().unwrap().is_none(), "it did not wait for the lock");
+    drop(lock);
+    assert!(child.wait().unwrap().success());
+}
+
 /// The folder of the machine's own git.
 fn git_dir() -> String {
     let found = Command::new("where").arg("git").output().unwrap();

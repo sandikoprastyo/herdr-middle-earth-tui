@@ -1,6 +1,7 @@
 //! Running other programs: captured with a time limit, or left to run on their own.
 use std::ffi::c_void;
 use std::io::{Read, Write};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -12,11 +13,15 @@ use std::time::{Duration, Instant};
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// How long the pipes of a program that has exited are still read.
 const DRAIN: Duration = Duration::from_millis(500);
+/// The most kept of one pipe; a program that says more than this has failed.
+const PIPE_BYTES: usize = 64 * 1024 * 1024;
 const DETACHED_PROCESS: u32 = 0x0008;
 const NEW_PROCESS_GROUP: u32 = 0x0200;
 
 pub struct Output {
     pub ok: bool,
+    /// The exit code, when the program ended by itself.
+    pub code: Option<i32>,
     pub timed_out: bool,
     pub stdout: String,
     pub stderr: String,
@@ -61,9 +66,37 @@ pub fn command(name: &str) -> Command {
     Command::new(program(name))
 }
 
-/// Runs without a window, feeding `input`, and kills the program once `limit` passes.
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn CreateJobObjectW(security: *const c_void, name: *const u16) -> RawHandle;
+    fn AssignProcessToJobObject(job: RawHandle, process: RawHandle) -> i32;
+    fn TerminateJobObject(job: RawHandle, code: u32) -> i32;
+}
+
+/// A job holding `child` and what it starts from now on, so a timeout can end them all. Closing
+/// it ends nothing: what a program that finished leaves running stays.
+fn job_of(child: &std::process::Child) -> Option<OwnedHandle> {
+    // SAFETY: an unnamed job with default security; the handle is owned from here.
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job.is_null() {
+            return None;
+        }
+        let job = OwnedHandle::from_raw_handle(job);
+        (AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) != 0).then_some(job)
+    }
+}
+
+/// Runs without a window, feeding `input`, and kills the program, and what it started, once
+/// `limit` passes.
 pub fn output(command: &mut Command, input: &[u8], limit: Duration) -> std::io::Result<Output> {
+    output_capped(command, input, limit, PIPE_BYTES)
+}
+
+fn output_capped(command: &mut Command, input: &[u8], limit: Duration, cap: usize) -> std::io::Result<Output> {
     let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(CREATE_NO_WINDOW).spawn()?;
+    let job = job_of(&child);
+    let flooded = Arc::new(AtomicBool::new(false));
     // Written from its own thread: a program that answers before reading it all must not lock up.
     if let Some(mut stdin) = child.stdin.take() {
         let input = input.to_vec();
@@ -78,12 +111,18 @@ pub fn output(command: &mut Command, input: &[u8], limit: Duration) -> std::io::
     // Collected as it arrives: what was said is kept even when the pipe never closes.
     let read = pipes.map(|pipe| {
         let bytes = Arc::new(Mutex::new(Vec::new()));
-        let (into, send) = (bytes.clone(), send.clone());
+        let (into, send, flooded) = (bytes.clone(), send.clone(), flooded.clone());
         std::thread::spawn(move || {
             let mut chunk = [0; 8192];
             if let Some(mut pipe) = pipe {
+                // Read to the end whatever is kept, so the program is not stuck writing.
                 while let Ok(n @ 1..) = pipe.read(&mut chunk) {
-                    into.lock().expect("pipe bytes").extend_from_slice(&chunk[..n]);
+                    let mut into = into.lock().expect("pipe bytes");
+                    let keep = n.min(cap - into.len());
+                    into.extend_from_slice(&chunk[..keep]);
+                    if keep < n {
+                        flooded.store(true, Ordering::Relaxed);
+                    }
                 }
             }
             let _ = send.send(());
@@ -101,15 +140,26 @@ pub fn output(command: &mut Command, input: &[u8], limit: Duration) -> std::io::
             // A process it left running may hold the pipes for ever.
             (exited, deadline) = (true, Instant::now() + DRAIN);
         } else if Instant::now() >= deadline {
-            if !exited {
-                timed_out = true;
-                let _ = child.kill();
-            }
             break;
         }
     }
+    // A program may close its pipes and stay, so the limit holds for its exit too.
+    while !exited && child.try_wait()?.is_none() {
+        if Instant::now() >= deadline {
+            timed_out = true;
+            if let Some(job) = &job {
+                // SAFETY: a job handle we own.
+                unsafe { TerminateJobObject(job.as_raw_handle(), 1) };
+            }
+            let _ = child.kill();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let status = child.wait()?;
     let [stdout, stderr] = read.map(|bytes| String::from_utf8_lossy(&bytes.lock().expect("pipe bytes")).into_owned());
-    Ok(Output { ok: child.wait()?.success() && !timed_out, timed_out, stdout, stderr })
+    let ok = status.success() && !timed_out && !flooded.load(Ordering::Relaxed);
+    Ok(Output { ok, code: status.code().filter(|_| !timed_out), timed_out, stdout, stderr })
 }
 
 static FROM_STATUS_LINE: AtomicBool = AtomicBool::new(false);
@@ -401,6 +451,34 @@ mod tests {
         let out = output(&mut Command::new(&script), b"", Duration::from_secs(20)).unwrap();
         assert!(out.ok && !out.timed_out && out.stdout.contains("the-answer"), "{}", out.stdout);
         let _ = std::fs::remove_file(script);
+    }
+
+    #[test]
+    fn a_program_that_closes_its_pipes_and_stays_still_meets_the_limit() {
+        let script = "$k = Add-Type -Name K -Namespace W -PassThru -MemberDefinition '[DllImport(\"kernel32\")] public static extern IntPtr GetStdHandle(int n); [DllImport(\"kernel32\")] public static extern bool CloseHandle(IntPtr h);'; $null = $k::CloseHandle($k::GetStdHandle(-11)); $null = $k::CloseHandle($k::GetStdHandle(-12)); Start-Sleep 60";
+        let started = Instant::now();
+        let out = output(Command::new("powershell").args(["-NoProfile", "-Command", script]), b"", Duration::from_secs(15)).unwrap();
+        assert!(out.timed_out && !out.ok && started.elapsed() < Duration::from_secs(40), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_timeout_ends_what_the_program_started_too() {
+        let dir = std::env::temp_dir().join(format!("hme-tree-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (script, marker) = (dir.join("parent.cmd"), dir.join("lived.txt"));
+        let _ = std::fs::remove_file(&marker);
+        std::fs::write(dir.join("child.cmd"), "@ping -n 8 127.0.0.1 >nul\r\n@echo x >\"%~dp0lived.txt\"\r\n").unwrap();
+        std::fs::write(&script, "@start \"\" /b cmd /c \"%~dp0child.cmd\"\r\n@ping -n 30 127.0.0.1 >nul\r\n").unwrap();
+        assert!(output(&mut Command::new(&script), b"", Duration::from_secs(2)).unwrap().timed_out);
+        std::thread::sleep(Duration::from_secs(9));
+        assert!(!marker.exists(), "the grandchild outlived the timeout");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_program_that_says_too_much_has_failed() {
+        let out = output_capped(Command::new("findstr").arg("^"), "line\r\n".repeat(1000).as_bytes(), Duration::from_secs(30), 100).unwrap();
+        assert!(!out.ok && out.stdout.len() == 100, "{}", out.stdout.len());
     }
 
     #[test]

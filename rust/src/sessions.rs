@@ -27,6 +27,8 @@ struct Log {
     tail: Vec<u8>,
     cwd: PathBuf,
     named: bool,
+    /// A slash command not yet answered: when it came, and "/name args".
+    command: Option<(u64, String)>,
 }
 
 static LOGS: LazyLock<Mutex<HashMap<PathBuf, Log>>> = LazyLock::new(Default::default);
@@ -109,6 +111,10 @@ fn feed(log: &mut Log, line: &str, own: bool) {
         log.session.title = title.into();
         log.named = true;
     }
+    // What a command of the program itself (/model, /compact) printed: it asked the model nothing.
+    if own && text(&entry["content"]).starts_with("<local-command-std") {
+        log.command = None;
+    }
     // omp writes "message" entries, claude "user" and "assistant" ones.
     let message = &entry["message"];
     let role = text(&message["role"]);
@@ -124,7 +130,8 @@ fn feed(log: &mut Log, line: &str, own: bool) {
             _ => {}
         }
     }
-    if !own || entry["isSidechain"].as_bool() == Some(true) || entry["isMeta"].as_bool() == Some(true) {
+    // A compaction summary is written as a message of mine, though I asked for nothing.
+    if !own || ["isSidechain", "isMeta", "isCompactSummary", "isVisibleInTranscriptOnly"].iter().any(|flag| entry[*flag].as_bool() == Some(true)) {
         return;
     }
     let said = content.as_str().map(String::from).unwrap_or_else(|| {
@@ -132,16 +139,31 @@ fn feed(log: &mut Log, line: &str, own: bool) {
     });
     let said = said.trim();
     if role == "assistant" {
+        // A command the model answers was a request of mine.
+        if let Some((asked, command)) = log.command.take() {
+            ask(log, asked, &command);
+        }
         log.session.last = at;
         if !said.is_empty() {
             log.session.report = said.into();
         }
-    } else if !said.is_empty() && !said.starts_with('<') && !list(content).iter().any(|c| text(&c["type"]) == "tool_result") {
-        log.session.asked = at;
-        log.session.last = at;
-        if !log.named && log.session.title.is_empty() {
-            log.session.title = said.lines().next().unwrap_or("").into();
-        }
+    } else if said.starts_with("<command-name>") || said.starts_with("<command-message>") {
+        let part = |tag: &str| said.split_once(&format!("<{tag}>")).and_then(|(_, rest)| rest.split_once(&format!("</{tag}>"))).map_or("", |(inside, _)| inside.trim());
+        log.command = Some((at, format!("{} {}", part("command-name"), part("command-args")).trim().to_string()));
+    } else if said.starts_with("<local-command-std") {
+        log.command = None;
+    } else if !said.is_empty() && !said.starts_with('<') && !said.starts_with("[Request interrupted") && !list(content).iter().any(|c| text(&c["type"]) == "tool_result") {
+        log.command = None;
+        ask(log, at, said);
+    }
+}
+
+/// A request of mine arrived.
+fn ask(log: &mut Log, at: u64, said: &str) {
+    log.session.asked = at;
+    log.session.last = at;
+    if !log.named && log.session.title.is_empty() {
+        log.session.title = said.lines().next().unwrap_or("").into();
     }
 }
 
@@ -199,6 +221,37 @@ mod tests {
         assert_eq!(millis("2000-03-01T00:00:00Z"), 951_868_800_000);
         assert_eq!(millis("2026-12-30T01:45:21.379Z"), 1_798_595_121_379);
         assert_eq!(millis("junk"), 0);
+    }
+
+    #[test]
+    fn a_slash_command_is_a_request_and_compaction_or_interrupt_is_not() {
+        let mut log = Log::default();
+        let user = |minute: u32, content: &str, extra: Value| {
+            let mut entry = serde_json::json!({ "type": "user", "timestamp": format!("2026-12-31T02:{minute:02}:00Z"), "message": { "role": "user", "content": content } });
+            entry.as_object_mut().unwrap().extend(extra.as_object().cloned().unwrap_or_default());
+            entry.to_string()
+        };
+        let none = || serde_json::json!({});
+        let answer = r#"{"type":"assistant","timestamp":"2026-12-31T02:59:00Z","message":{"role":"assistant","content":[{"type":"text","text":"ok"}]}}"#;
+        let asked = |minute: u32| millis(&format!("2026-12-31T02:{minute:02}:00Z"));
+        feed(&mut log, &user(1, "first", none()), true);
+        feed(&mut log, answer, true);
+        feed(&mut log, &user(2, "This session is being continued from a previous conversation.", serde_json::json!({ "isCompactSummary": true, "isVisibleInTranscriptOnly": true })), true);
+        feed(&mut log, &user(3, "[Request interrupted by user]", none()), true);
+        assert_eq!(log.session.asked, asked(1));
+        // A command of the program itself prints instead of being answered.
+        feed(&mut log, &user(4, "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>", none()), true);
+        feed(&mut log, &user(4, "<local-command-stdout>Set model</local-command-stdout>", none()), true);
+        feed(&mut log, answer, true);
+        assert_eq!(log.session.asked, asked(1));
+        feed(&mut log, &user(5, "<command-message>gandalf</command-message>\n<command-name>/gandalf</command-name>\n<command-args>add logout</command-args>", none()), true);
+        feed(&mut log, &user(5, "You are Gandalf...", serde_json::json!({ "isMeta": true })), true);
+        feed(&mut log, answer, true);
+        assert_eq!(log.session.asked, asked(5));
+        let mut fresh = Log::default();
+        feed(&mut fresh, &user(6, "<command-message>task</command-message>\n<command-name>/task</command-name>\n<command-args>do 1-a.md</command-args>", none()), true);
+        feed(&mut fresh, answer, true);
+        assert_eq!(fresh.session.title, "/task do 1-a.md");
     }
 
     #[test]

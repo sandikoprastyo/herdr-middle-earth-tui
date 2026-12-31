@@ -164,6 +164,7 @@ pub fn run(uninstall: bool, mut args: impl Iterator<Item = String>) -> Result<()
     }
     let paths = Paths::from_env()?;
     if uninstall {
+        let _lock = lock(&paths.data())?;
         return self::uninstall(&paths, options);
     }
     // Menus for what the flags left open; with everything given, or no console, none.
@@ -172,9 +173,12 @@ pub fn run(uninstall: bool, mut args: impl Iterator<Item = String>) -> Result<()
         return Err(t!("wizard.cancelled").into());
     }
     wizard::provide(&wanted, options.herdr, ask)?;
+    // Taken once the questions are answered, so a wizard left open holds nothing up.
+    let lock = lock(&paths.data())?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     install(&paths, options, &exe)?;
     save_choices(&paths, &wanted)?;
+    drop(lock);
     // After saving, so it names the brain just chosen.
     let brain = Brain::chosen().name();
     if !found(brain) {
@@ -190,6 +194,16 @@ pub fn run(uninstall: bool, mut args: impl Iterator<Item = String>) -> Result<()
     Ok(())
 }
 
+/// Held while files are installed or removed: a second install or uninstall, the updater's
+/// included, waits. Not update.lock, which 1.6.4's updater holds while this program installs.
+fn lock(data: &Path) -> Result<std::fs::File, String> {
+    std::fs::create_dir_all(data).map_err(at(data))?;
+    let file = data.join("install.lock");
+    let lock = std::fs::File::options().write(true).create(true).truncate(false).open(&file).map_err(at(&file))?;
+    lock.lock().map_err(at(&file))?;
+    Ok(lock)
+}
+
 /// Writes what was chosen into the menu's settings, leaving the rest as it was.
 fn save_choices(paths: &Paths, wanted: &Wanted) -> Result<(), String> {
     let mut patch = Map::new();
@@ -199,7 +213,7 @@ fn save_choices(paths: &Paths, wanted: &Wanted) -> Result<(), String> {
         }
     };
     set("language", wanted.language);
-    set("forge", wanted.forge.map(|f| f.name));
+    set("forge", wanted.forge.map(|f| f.name).or(wanted.no_forge.then_some("none")));
     set("kanban", wanted.kanban);
     // Gandalf keeps the brain chosen before when it is among these; opencode can't be one.
     let brains: Vec<&str> = wanted.agents.iter().map(|a| a.name).filter(|n| Brain::named(n).name() == *n && found(n)).collect();
@@ -528,17 +542,34 @@ fn unthemed(current: &str) -> String {
     joined(std::iter::once(preamble).chain(kept))
 }
 
-/// Applies `change` to config.toml, keeping a backup of the one it replaces.
-fn edit_config(file: &Path, change: fn(&str) -> String) -> Result<Option<PathBuf>, String> {
+/// Applies `change` to config.toml, keeping a backup of the one it replaces. A result that
+/// `accepts` turns down is not written, unless it turns down the file as it is now as well.
+fn edit_config(file: &Path, change: fn(&str) -> String, accepts: impl Fn(&str) -> bool) -> Result<Option<PathBuf>, String> {
     let current = read_text(file)?.unwrap_or_default();
     let current = current.trim_start_matches('\u{feff}').replace("\r\n", "\n");
     let next = change(&current);
     if next == current {
         return Ok(None);
     }
+    if !accepts(&next) && accepts(&current) {
+        return Err(t!("install.configRejected", file = file.display()));
+    }
     let copy = (!current.is_empty()).then(|| backup(file)).transpose()?;
     put(file, next.as_bytes())?;
     Ok(copy)
+}
+
+/// What Herdr itself says about `text` as its config.toml. A Herdr without `config check` turns
+/// down every text, which `edit_config` takes as no verdict.
+fn herdr_accepts(text: &str) -> bool {
+    let file = std::env::temp_dir().join(format!("hme-config-{}-{}.toml", std::process::id(), stamp()));
+    if std::fs::write(&file, text).is_err() {
+        return false;
+    }
+    let program = std::env::var("HERDR_BIN_PATH").unwrap_or_else(|_| "herdr".into());
+    let done = proc::output(proc::command(&program).args(["config", "check"]).env("HERDR_CONFIG_PATH", &file), b"", Duration::from_secs(20));
+    let _ = std::fs::remove_file(&file);
+    done.is_ok_and(|out| out.ok)
 }
 
 /// The installed font with exactly this content, or a new name for it: a font in use can't be
@@ -704,17 +735,37 @@ fn menu_panes() -> Result<(Vec<String>, Vec<String>), String> {
 /// Links the plugin and reopens menus so they run the new program.
 fn restart(app: &Path, exe: &Path) -> Result<(), String> {
     let _ = herdr::run(&["plugin", "unlink", "middle-earth"]);
-    herdr::run(&["plugin", "link", &app.to_string_lossy()])?;
-    let Ok((menus, rest)) = herdr::run(&["server", "reload-config"]).and_then(|_| menu_panes()) else {
-        say(t!("install.notRunning"));
-        return Ok(());
+    let folder = app.to_string_lossy();
+    let link = || herdr::run(&["plugin", "link", &folder]);
+    // Unlinked by now, so one more try before leaving it to the person.
+    link().or_else(|_| link()).map_err(|error| t!("install.linkFailed", error = error, app = folder))?;
+    let not_running = |error: &str| error.contains("server_not_running");
+    if let Err(error) = herdr::run(&["server", "reload-config"]) {
+        if not_running(&error) {
+            say(t!("install.notRunning"));
+            return Ok(());
+        }
+        say(t!("install.reloadFailed", error = error));
+    }
+    let (menus, rest) = match menu_panes() {
+        Ok(panes) => panes,
+        Err(error) => {
+            say(if not_running(&error) { t!("install.notRunning").to_string() } else { error });
+            return Ok(());
+        }
     };
     // A pane may close on its own meanwhile.
     for pane in menus {
         let _ = herdr::run(&["pane", "close", &pane]);
     }
     for pane in rest {
-        let _ = proc::output(Command::new(exe).arg("--ensure").env("HERDR_PANE_ID", pane), b"", Duration::from_secs(30));
+        let done = proc::output(Command::new(exe).arg("--ensure").env("HERDR_PANE_ID", &pane), b"", Duration::from_secs(30));
+        let failed = match done {
+            Ok(out) if out.ok => continue,
+            Ok(out) => out.stderr.trim().to_string(),
+            Err(error) => error.to_string(),
+        };
+        say(t!("install.ensureFailed", pane = pane, error = failed));
     }
     Ok(())
 }
@@ -760,7 +811,9 @@ pub fn install(paths: &Paths, options: Options, source: &Path) -> Result<(), Str
     for (name, sound) in SOUNDS {
         put(&paths.herdr().join("sounds").join(name), sound)?;
     }
-    edit_config(&paths.config, themed)?;
+    if let Some(copy) = edit_config(&paths.config, themed, |text| !options.herdr || herdr_accepts(text))? {
+        say(t!("install.config", file = copy.display()));
+    }
     let config = read_text(&paths.config)?.unwrap_or_default();
     for (number, _) in config.lines().enumerate().filter(|(_, line)| old_command().is_match(line)) {
         say(t!("install.leftover", file = paths.config.display(), line = number + 1));
@@ -862,7 +915,7 @@ pub fn uninstall(paths: &Paths, options: Options) -> Result<(), String> {
     }
     // A config that never had Middle-earth keeps its own theme.
     if read_text(&paths.config)?.is_some_and(|c| c.contains("middle-earth")) {
-        if let Some(copy) = edit_config(&paths.config, unthemed)? {
+        if let Some(copy) = edit_config(&paths.config, unthemed, |_| true)? {
             say(t!("uninstall.config", file = copy.display()));
         }
     }
@@ -1002,6 +1055,36 @@ command = "node C:/Users/x/AppData/Roaming/herdr/middle-earth/rail.js --toggle"
         assert!(!back.contains("[theme") && !back.contains("[ui") && !back.contains("middle-earth.toggle"), "{back}");
         assert!(back.contains("lazygit") && back.contains("shell = \"pwsh\""));
         assert!(themed("").starts_with("onboarding = false\n\n# Middle-earth"));
+    }
+
+    #[test]
+    fn a_config_herdr_would_reject_is_not_written() {
+        let file = std::env::temp_dir().join(format!("hme-reject-{}.toml", std::process::id()));
+        std::fs::write(&file, "[keys]\nx = 1\n").unwrap();
+        // Turns down anything with our theme in it.
+        assert!(edit_config(&file, themed, |text| !text.contains("[theme")).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[keys]\nx = 1\n");
+        // A file it turns down already is edited all the same, with a backup.
+        let copy = edit_config(&file, themed, |_| false).unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "[keys]\nx = 1\n");
+        std::fs::remove_file(copy).unwrap();
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn a_kept_none_stays_none() {
+        let root = std::env::temp_dir().join(format!("hme-none-{}", std::process::id()));
+        let paths = Paths { config: root.join("config.toml"), appdata: root.clone(), local: root.clone(), home: root.clone() };
+        std::fs::create_dir_all(paths.data()).unwrap();
+        std::fs::write(paths.data().join("config.json"), r#"{"forge":"gh","kanban":"jira"}"#).unwrap();
+        // Enter straight through a wizard preselected from a config that says "none".
+        let mut wanted = Wanted::default();
+        wizard::pick_forge(&mut wanted, wizard::forge_row("none"));
+        wizard::pick_kanban(&mut wanted, wizard::kanban_row("none"));
+        save_choices(&paths, &wanted).unwrap();
+        let saved = data::read_json(&paths.data().join("config.json")).unwrap();
+        assert_eq!((saved["forge"].as_str(), saved["kanban"].as_str()), (Some("none"), Some("none")));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Inbox notes and Gandalf. A note is one markdown file of
 //! "## Lu" / "## Gandalf" turns. Gandalf runs through the chosen brain (brain.rs), with no tools.
 use crate::brain::Brain;
-use crate::{data, proc, time};
+use crate::{data, proc, secrets, time};
 use regex_lite::Regex;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -120,7 +120,8 @@ pub fn list() -> Vec<Note> {
             Some((e.file_name().into_string().ok()?, e.metadata().ok()?))
         })
         .collect();
-    let mut names: Vec<&String> = files.keys().filter(|n| n.ends_with(".md")).collect();
+    // A dot file is not a note: a brain's system prompt that 1.6.4 left behind was one.
+    let mut names: Vec<&String> = files.keys().filter(|n| n.ends_with(".md") && !n.starts_with('.')).collect();
     names.sort_by(|a, b| b.cmp(a));
     let marks = read_marks();
     let mut read = READ.lock().expect("notes read");
@@ -211,6 +212,10 @@ pub fn add_file(source: &str) -> Result<PathBuf, String> {
     }
     if info.len() > MAX_BYTES {
         return Err(t!("file.tooBig").into());
+    }
+    // Text can be looked into. PDF, Office and pictures can't, which the Files menu says.
+    if ["txt", "md", "csv", "json", "log"].contains(&kind.as_str()) && (secrets::file(&base(from)) || secrets::content(&data::read_lossy(from).map_err(|e| e.to_string())?)) {
+        return Err(t!("file.secret").into());
     }
     std::fs::create_dir_all(files_dir()).map_err(|e| e.to_string())?;
     let to = files_dir().join(format!("{}-{}", time::now_ms(), base(from)));
@@ -539,6 +544,24 @@ mod tests {
         let file = temp("ansi.md");
         std::fs::write(&file, b"\n## Lu\ncaf\xe9\n").unwrap();
         assert_eq!(parse(&file).unwrap().title, "caf\u{fffd}");
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn a_system_prompt_left_in_the_inbox_is_no_note() {
+        std::fs::create_dir_all(dir()).unwrap();
+        let left = dir().join(format!(".system-{}.md", std::process::id()));
+        std::fs::write(&left, "You are Gandalf").unwrap();
+        assert!(!list().iter().any(|n| n.file == left));
+        std::fs::remove_file(left).unwrap();
+    }
+
+    #[test]
+    fn a_text_file_holding_a_token_is_not_attached() {
+        // Put together here so this file holds nothing shaped like a real token.
+        let file = temp("leak.txt");
+        std::fs::write(&file, format!("ghp_{}", "A1".repeat(18))).unwrap();
+        assert_eq!(add_file(&file.to_string_lossy()).unwrap_err(), t!("file.secret"));
         std::fs::remove_file(file).unwrap();
     }
 

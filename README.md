@@ -41,7 +41,7 @@ The **buddy**: Sméagol (left) and Gollum (right), as the program draws them.
 - **Second pair of eyes** (off by default, spends model quota): another run checks an agent's report against its diff and puts the verdict in the Inbox.
 - **Ask about your day** in an Inbox note ("what did I do today", "daily hari ini gua ngapain"): Gandalf answers from the same data **Write daily** uses, in your daily format. Only a note that asks this sends that data to the model; its follow-ups do too. The data includes the first lines of today's `*.result.md` reports in the handoff folder, minus lines that look like a key or password.
 - **Faramir**, a researcher: ask `/gandalf` what is new in a field or which option to pick, and he answers from primary sources, without a shell and able to write only his reports. What is and is not locked is under [Supported agent harnesses](#supported-agent-harnesses).
-- **Updates from the menu:** **↑ Update** shows when a newer release is out, and the installed version shows at the foot of the menu. See [Updating](#updating).
+- **Updates from the menu:** **↑ v…** shows when a newer release is out, and the installed version shows at the foot of the menu. See [Updating](#updating).
 - A Windows Terminal profile with a backdrop.
 - A pixel icon for every character and place in the sidebar, through an icon font built at install time. Outside Windows Terminal the icons show as boxes; switch to emoji in the Settings menu.
 - A menu on the right:
@@ -236,8 +236,8 @@ Move with the arrows, tick or untick with Space, confirm with Enter, go back a s
 
 1. **Language:** English or Bahasa Indonesia.
 2. **Agent CLI:** `omp`, `claude`, `agy` and `opencode`. At least one is required.
-3. **Git host:** GitHub (`gh`) or GitLab (`glab`).
-4. **Kanban:** Jira, ClickUp or Trello.
+3. **Git host:** GitHub (`gh`), GitLab (`glab`), or not used.
+4. **Kanban:** Jira, ClickUp, Trello, or not used.
 
 It then lists what you chose and every command it will run, and installs only after you confirm. Missing programs, Herdr and git included, are installed with the vendor's install script or `winget`. If Herdr, git, the git host's program or every chosen agent is still missing, the menu is not installed. Sign in to each program before using it.
 
@@ -304,7 +304,7 @@ Upgrading from 1.1.x: the program is now `hme-tui.exe` instead of `menu.exe`. In
 
 ## Updating
 
-Once a day the menu asks GitHub for the latest release. When there is a newer one, **↑ Update** shows at the top of the menu: click it, then **Update to v…** in Settings. The menu downloads `hme-tui.exe`, checks it against the release's `hme-tui.exe.sha256`, runs its `install` and reopens. Nothing is installed without that click, and an older release is never installed. If the download or the check fails, the installed version stays. **Check for update** in Settings looks at once. The installed version shows at the foot of the menu where there is room for it. The download needs no sign-in and uses the `curl.exe` that comes with Windows.
+Once a day the menu asks GitHub for the latest release. When there is a newer one, **↑ v…** shows at the top of the menu: click it, then **Update to v…** in Settings. The menu downloads `hme-tui.exe`, checks it against the release's `hme-tui.exe.sha256`, runs its `install` and reopens. Nothing is installed without that click, and an older release is never installed. If the download or the check fails, the installed version stays. **Check for update** in Settings looks at once. The installed version shows at the foot of the menu where there is room for it. The download needs no sign-in and uses the `curl.exe` that comes with Windows.
 
 To update by hand, which versions before 1.6.0 need, download the new `hme-tui.exe` and run `.\hme-tui.exe install` as in [Install](#install). What changed in each version is in the [changelog](CHANGELOG.md).
 

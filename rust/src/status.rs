@@ -53,8 +53,41 @@ pub fn key_of(agent: &Value) -> &str {
     agent["agent_session"]["value"].as_str().filter(|v| !v.is_empty()).unwrap_or_else(|| text(&agent["terminal_id"]))
 }
 
-fn cast_member(cast: &mut Map<String, Value>, agent: &Value, alive: &HashSet<&str>, at: u64) {
-    let key = key_of(agent);
+/// One key per agent. Two panes on one session must not share an entry, or each run would see the
+/// other's status: the pane the entry belongs to keeps the session's key, the rest go by terminal.
+fn keys<'a>(agents: &'a [Value], cast: &Map<String, Value>) -> Vec<&'a str> {
+    let owns = |agent: &Value| cast.get(key_of(agent)).is_some_and(|m| m["terminal"] == agent["terminal_id"]);
+    agents
+        .iter()
+        .enumerate()
+        .map(|(at, agent)| {
+            let key = key_of(agent);
+            let same = |other: &&Value| key_of(other) == key;
+            let owner = agents.iter().position(|other| same(&other) && owns(other)).or_else(|| agents.iter().position(|other| same(&other)));
+            if owner == Some(at) { key } else { text(&agent["terminal_id"]) }
+        })
+        .collect()
+}
+
+/// An agent's entry in the cast of state.json.
+pub fn member_of<'a>(cast: &'a Value, agent: &Value) -> &'a Value {
+    let shared = &cast[key_of(agent)];
+    let terminal = &agent["terminal_id"];
+    let own = &cast[text(terminal)];
+    // Its own entry, written by the same run, means another pane holds the session's.
+    if &shared["terminal"] != terminal && own.is_object() && own["seen"].as_u64() >= shared["seen"].as_u64() { own } else { shared }
+}
+
+/// What an entry remembers of a turn; another pane or session starts without it.
+fn forget_turn(member: &mut Value) {
+    if let Some(fields) = member.as_object_mut() {
+        for field in ["status", "since", "began"] {
+            fields.remove(field);
+        }
+    }
+}
+
+fn cast_member(cast: &mut Map<String, Value>, agent: &Value, key: &str, alive: &HashSet<&str>, at: u64) {
     let terminal = text(&agent["terminal_id"]);
     let pool = pool();
     let mut member = cast.get(key).cloned();
@@ -67,8 +100,11 @@ fn cast_member(cast: &mut Map<String, Value>, agent: &Value, alive: &HashSet<&st
                 .max_by_key(|(_, m)| m["seen"].as_u64().unwrap_or(0))
                 .map(|(k, m)| (k.clone(), m.clone()));
             if let Some((old, mut previous)) = previous {
+                // Kept under the terminal, it is this same agent whose session showed up late.
                 if old == terminal {
                     cast.remove(terminal);
+                } else {
+                    forget_turn(&mut previous);
                 }
                 if let Some(fields) = previous.as_object_mut() {
                     fields.remove("restored");
@@ -79,6 +115,7 @@ fn cast_member(cast: &mut Map<String, Value>, agent: &Value, alive: &HashSet<&st
         Some(known) => {
             if known["terminal"].as_str().is_some_and(|t| t != terminal) {
                 known["restored"] = json!(at);
+                forget_turn(known);
             }
         }
     }
@@ -247,7 +284,8 @@ pub fn run() -> Result<(), String> {
     let state_file = dir.join("state.json");
     let mut state = data::read_json(&state_file).filter(Value::is_object).unwrap_or_else(|| json!({}));
     let mut members: Map<String, Value> = state["cast"].as_object().cloned().unwrap_or_default();
-    let alive: HashSet<&str> = agents.iter().map(key_of).collect();
+    let keys = keys(agents, &members);
+    let alive: HashSet<&str> = keys.iter().copied().collect();
     let notify = data::read_json(&dir.join("config.json")).is_none_or(|c| c["notify"].as_bool().unwrap_or(true));
     let config = data::config();
     let (second_eye, auto_report) = (config.second_eye, config.auto_report);
@@ -255,21 +293,23 @@ pub fn run() -> Result<(), String> {
     let mut background = Vec::new();
     let mut looks = Vec::new();
 
-    for agent in agents {
-        cast_member(&mut members, agent, &alive, now());
-        let member = members.get_mut(key_of(agent)).expect("just cast");
+    for (agent, &key) in agents.iter().zip(&keys) {
+        cast_member(&mut members, agent, key, &alive, now());
+        let member = members.get_mut(key).expect("just cast");
         let status = text(&agent["agent_status"]);
         let before = member["status"].as_str().map(String::from);
         if before.as_deref() != Some(status) {
             member["status"] = json!(status);
             member["since"] = json!(now());
         }
-        // Nothing is announced for an agent seen for the first time.
-        let Some(before) = before else { continue };
-        // A turn runs from here until it finishes, questions along the way included.
-        if status == "working" && before != "working" && before != "blocked" {
+        // A turn runs from here until it finishes, questions along the way included; one already
+        // under way when first seen counts from now.
+        let under_way = |s: &str| s == "working" || s == "blocked";
+        if under_way(status) && !before.as_deref().is_some_and(under_way) {
             member["began"] = json!(now());
         }
+        // Nothing is announced for an agent seen for the first time.
+        let Some(before) = before else { continue };
         let blocked = status == "blocked" && before != "blocked";
         // "idle" after blocked means I answered it myself; "done" means it finished unseen.
         let finished = (before == "working" && (status == "done" || status == "idle")) || (before == "blocked" && status == "done");
@@ -326,8 +366,8 @@ pub fn run() -> Result<(), String> {
             let body = toast_body(places.get(workspace).map_or("", String::as_str), task);
             jobs.push(s.spawn(move || toast(title, &body)));
         }
-        for agent in agents {
-            let member = &members[key_of(agent)];
+        for (agent, &key) in agents.iter().zip(&keys) {
+            let member = &members[key];
             let place = places.get(text(&agent["workspace_id"])).map_or("", String::as_str);
             jobs.push(s.spawn(move || update_agent(agent, member, place, pixels)));
         }
@@ -437,11 +477,37 @@ mod tests {
         let agents: Vec<Value> = ["", "legolas", "legolas-2", "gandalf", "menu-feedback", "legolas-x"].iter().enumerate().map(|(i, name)| agent(i, name)).chain((6..40).map(|i| agent(i, ""))).collect();
         let alive: HashSet<&str> = agents.iter().map(key_of).collect();
         for a in &agents {
-            cast_member(&mut cast, a, &alive, 1);
+            cast_member(&mut cast, a, key_of(a), &alive, 1);
         }
         let hero = |id: usize| cast[&format!("t{id}")]["hero"].as_str().unwrap();
         assert_eq!((hero(1), hero(2), hero(3)), ("Legolas", "Legolas", "Gandalf"));
         assert!([0, 4, 5].into_iter().chain(6..40).all(|i| !roles(hero(i))));
+    }
+
+    #[test]
+    fn a_new_session_in_a_pane_does_not_inherit_the_old_turn() {
+        let agent = |session: &str| json!({ "terminal_id": "t1", "agent_session": { "value": session } });
+        let mut cast = Map::new();
+        cast.insert("old".into(), json!({ "hero": "Frodo", "terminal": "t1", "status": "working", "since": 1, "began": 1 }));
+        cast_member(&mut cast, &agent("new"), "new", &HashSet::from(["new"]), 2);
+        assert!(["status", "since", "began"].iter().all(|f| cast["new"].get(f).is_none()), "{}", cast["new"]);
+        // The same agent, whose session only now showed up, keeps its turn.
+        cast.insert("t1".into(), json!({ "hero": "Frodo", "terminal": "t1", "status": "working", "seen": 9 }));
+        cast_member(&mut cast, &agent("late"), "late", &HashSet::from(["late"]), 10);
+        assert_eq!(cast["late"]["status"], "working");
+    }
+
+    #[test]
+    fn two_panes_on_one_session_have_their_own_entries() {
+        let agent = |terminal: &str| json!({ "terminal_id": terminal, "agent_session": { "value": "s" } });
+        let agents = [agent("t1"), agent("t2")];
+        let mut cast = Map::new();
+        assert_eq!(keys(&agents, &cast), ["s", "t2"]);
+        cast.insert("s".into(), json!({ "hero": "Frodo", "terminal": "t2", "seen": 5 }));
+        assert_eq!(keys(&agents, &cast), ["t1", "s"], "the pane that had it keeps it");
+        cast.insert("t1".into(), json!({ "hero": "Sam", "terminal": "t1", "seen": 5 }));
+        let cast = Value::Object(cast);
+        assert_eq!((member_of(&cast, &agents[0])["hero"].as_str(), member_of(&cast, &agents[1])["hero"].as_str()), (Some("Sam"), Some("Frodo")));
     }
 
     #[test]

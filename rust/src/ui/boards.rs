@@ -322,7 +322,8 @@ impl Ui {
             } else {
                 out.push(line(clip(&t!("merge.conflicts", commits = c.commits), width), BAD));
                 for file in &c.conflicts {
-                    out.push(line(clip(&format!("  {file}"), width), BAD));
+                    // The end of a path is what tells files apart.
+                    out.push(line(format!("  {}", crate::width::tail(file, width.saturating_sub(2))), BAD));
                 }
             }
             if let Some(why) = &c.blocked {
@@ -480,6 +481,24 @@ mod tests {
         assert_eq!(head_of("web!7", false), "!7 · web");
         assert_eq!(head_of("#7", false), "#7");
         assert_eq!(head_of("ABC", false), "ABC");
+    }
+
+    #[test]
+    fn a_conflicting_file_keeps_its_name_in_a_narrow_panel() {
+        let mut ui = Ui::new(std::sync::mpsc::channel().0, std::sync::mpsc::channel().0);
+        let file = "src/very/deeply/nested/features/checkout/payment/handler.ts";
+        ui.data.merges = Some(vec![merge::Candidate {
+            repo: "r".into(),
+            path: "b".into(),
+            branch: "b".into(),
+            base: "main".into(),
+            tip: "2".into(),
+            commits: 1,
+            conflicts: vec![file.into()],
+            target: None,
+            blocked: None,
+        }]);
+        assert!(ui.merge_lines(30).iter().any(|l| l.text.ends_with("payment/handler.ts") && crate::width::cells(&l.text) <= 30));
     }
 
     #[test]

@@ -19,16 +19,42 @@ static CONTENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----|",
         r"\b(gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}|pk_[0-9]{4,}_[A-Z0-9]{20,}|",
-        r"sk-[A-Za-z0-9_-]{24,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[abprs]-[0-9A-Za-z-]{10,}|ATATT[A-Za-z0-9_=-]{20,}|",
-        r"(sk|rk)_live_[A-Za-z0-9]{16,}|npm_[A-Za-z0-9]{30,}|ATTA[A-Za-z0-9]{32,}|",
+        r"sk-[A-Za-z0-9_-]{24,}|(AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[abprs]-[0-9A-Za-z-]{10,}|ATATT[A-Za-z0-9_=-]{20,}|",
+        r"(sk|rk)_live_[A-Za-z0-9]{16,}|npm_[A-Za-z0-9]{30,}|ATTA[A-Za-z0-9]{32,}|hf_[A-Za-z0-9]{30,}|",
         r"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})|",
-        // A quoted value given to a password, secret or token; "$VAR", "<...>" and "{...}" do not count.
-        r#"(?i:password|passwd|secret|token)(?i:_key)?["']?\s*(:=|=>|[:=])\s*["'][^"'\s$<{][^"'\s]{7,}["']|"#,
-        // A password inside an address; "$VAR" and "<...>" placeholders do not count.
-        r#"[A-Za-z][A-Za-z0-9+.-]*://[^\s/:@'"]+:[^\s/@'"${}<>]{3,}@"#,
+        // Webhook addresses, which are their own password.
+        r"hooks\.slack\.com/services/T[A-Za-z0-9]+/B[A-Za-z0-9]+/[A-Za-z0-9]{16,}|discord(app)?\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]{20,}|",
+        r"webhook\.office\.com/webhookb2/[A-Za-z0-9@/_-]{20,}|",
+        r#"(?i:authorization)["']?\s*[:=]\s*["']?(?i:bearer)\s+[A-Za-z0-9._~+/-]{16,}|"#,
+        // A quoted value given to a password, secret, token or key; "$VAR", "<...>" and "{...}" do not count.
+        r#"(?i:password|passwd|secret|token|api[_-]?key|access[_-]?key)(?i:_key)?["']?\s*(:=|=>|[:=])\s*["'][^"'\s$<{][^"'\s]{7,}["']|"#,
+        // A password inside an address; "$VAR", "{...}" and "<...>" placeholders do not count.
+        r#"[A-Za-z][A-Za-z0-9+.-]*://[^\s/:@'"]+:[^\s/@'"$<{][^\s/@'"]{2,}@"#,
     ))
     .expect("pattern")
 });
+
+/// A whole line giving such a name a value without quotes, as .env, YAML, INI and compose files
+/// do; a diff's "+" or "-" may stand in front.
+static UNQUOTED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?m)^[+\- \t]*(export\s+)?([\w.-]*(?i:password|passwd|secret|token|api[_-]?key|access[_-]?key)[\w.-]*)",
+        r#"[ \t]*[:=][ \t]*([^\s"'$<{}()\[\],;]{8,})[ \t\r]*(#.*)?$"#,
+    ))
+    .expect("pattern")
+});
+
+/// Told apart from code such as `token = self.token`, which names things instead of holding them.
+fn unquoted(text: &str) -> bool {
+    UNQUOTED.captures_iter(text).any(|found| {
+        let (name, value) = (&found[2], &found[3]);
+        // A path or an address says where something is.
+        let place = value.starts_with(['/', '~']) || value.starts_with("./") || value.contains("://");
+        let shouted = !name.contains(|c: char| c.is_ascii_lowercase());
+        let mixed = value.contains(|c: char| c.is_ascii_digit() || "!@#%^&*+=".contains(c));
+        !place && !value.bytes().all(|b| b.is_ascii_digit()) && (shouted || mixed)
+    })
+}
 
 static KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----").expect("pattern"));
 
@@ -45,7 +71,7 @@ pub fn file(path: &str) -> bool {
 
 /// Text that carries something shaped like a key, token or password.
 pub fn content(text: &str) -> bool {
-    CONTENT.is_match(text)
+    CONTENT.is_match(text) || unquoted(text)
 }
 
 #[cfg(test)]
@@ -64,6 +90,37 @@ mod tests {
         }
         for path in ["src/app.ts", "README.md", "package.json", "environment.ts", "keyboard.rs", "tsconfig.json"] {
             assert!(!file(path), "{path} must be reviewed");
+        }
+    }
+
+    #[test]
+    fn finds_the_shapes_1_6_4_missed() {
+        let fill = |prefix: &str, length: usize| format!("{prefix}{}", "a1B2".repeat(length / 4));
+        let value = fill("", 24);
+        for text in [
+            format!("DB_PASSWORD={value}"),
+            format!("+  POSTGRES_PASSWORD: {value}"),
+            format!("- MYSQL_ROOT_PASSWORD={value}"),
+            format!("export API_KEY={value}  # prod"),
+            format!("password = {value}\r\nuser = x"),
+            format!("private_token: {value}"),
+            format!("apiKey: \"{value}\""),
+            format!("api-key = '{value}'"),
+            format!("ASIA{}", "A1B2".repeat(4)),
+            fill("hf_", 32),
+            format!("Authorization: Bearer {value}"),
+            format!("https://hooks.slack.com/services/T000/B000/{value}"),
+            format!("https://discord.com/api/webhooks/123/{value}"),
+            format!("postgres://app:pa$w{{rd}}@db/x"),
+        ] {
+            assert!(content(&text), "{text}");
+        }
+        for text in [
+            "token = self.token_value", "    password: String,", "secret: Option<&str>,", "let token = read_token();", "api_key = settings.api_key",
+            "MAX_TOKENS=100000000", "TOKEN_URL=https://example.com/oauth", "SECRET_FILE=/run/secrets/db", "PASSWORD=${DB_PASSWORD}",
+            "Authorization: Bearer <token>", "format!(\"Authorization: Bearer {key}\")", "postgres://app:{}@db/x", "if token == other_token",
+        ] {
+            assert!(!content(text), "{text}");
         }
     }
 
