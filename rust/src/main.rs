@@ -24,8 +24,12 @@ mod music;
 mod needs;
 mod notes;
 mod pet;
+mod petart;
+mod petfloor;
+mod petmove;
 mod proc;
 mod report;
+mod screen;
 mod secrets;
 mod sessions;
 mod songs;
@@ -61,6 +65,7 @@ fn main() {
         Some("claude-status") => status::claude_line(),
         Some("pet") => match args.next().as_deref() {
             Some("--voices") => voice::audition(&args.next().map_or_else(voice::dir, Into::into)),
+            Some("--frames") => pet::frames(args.next().as_deref().unwrap_or("."), args.next().and_then(|height| height.parse().ok()).unwrap_or(112)),
             _ => pet::run(),
         },
         Some("report") => report::run(&args.next().unwrap_or_default()),

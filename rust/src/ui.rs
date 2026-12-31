@@ -344,9 +344,15 @@ impl Ui {
         self.inbox = notes::list();
     }
 
+    /// Rows left blank at the menu's foot for the buddy's window, which only stands where there
+    /// is no text. A pane too short to list every item besides keeps none.
+    fn den(&self) -> usize {
+        if self.buddy.den() && self.size.1 > ITEMS.len() + buddy::DEN { buddy::DEN } else { 0 }
+    }
+
     /// Menu items that fit, one every `step` rows below the first.
     fn menu_shown(&self) -> usize {
-        (self.size.1.saturating_sub(1) / self.step).min(ITEMS.len())
+        (self.size.1.saturating_sub(1 + self.den()) / self.step).min(ITEMS.len())
     }
 
     /// Forgets everything the previous view held.
@@ -456,7 +462,7 @@ impl Ui {
         let side = shown_side.then(|| self.panel(width - rail - 2, height));
         let unread = |files: bool| self.inbox.iter().filter(|n| n.unread && n.attachments.is_empty() != files).count();
         let mut menu = vec![if self.opening() { paint(WARN, &clip(&format!("  {}", t!("menu.opening")), rail - 1)) } else { String::new() }];
-        self.step = if height > ITEMS.len() * 2 { 2 } else { 1 };
+        self.step = if height > ITEMS.len() * 2 + self.den() { 2 } else { 1 };
         let shown = self.menu_shown();
         self.menu_top = self.menu_top.min(ITEMS.len() - shown);
         for (i, (icon, name, label)) in ITEMS.iter().enumerate().skip(self.menu_top).take(shown) {

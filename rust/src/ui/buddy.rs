@@ -18,6 +18,8 @@ const MODES: [(&str, &str); 2] = [("smeagol", "Sméagol"), ("gollum", "Gollum")]
 /// Columns left of the divider.
 const WIDTH: usize = FOLDED - 1;
 const BUBBLE: usize = 5;
+/// Rows kept for the window buddy: enough for its picture in cells of the usual height.
+pub(super) const DEN: usize = 8;
 /// Text rows of the drawing kept where the whole of it does not fit: the head, down to the eyes.
 const HEAD: usize = 4;
 /// Each mode's drawing as half-block rows.
@@ -50,6 +52,7 @@ pub struct Buddy {
     pub on: bool,
     /// It stands in its own window, so the column stays empty.
     window: bool,
+    den: bool,
     sound: bool,
     mode: usize,
     icon: String,
@@ -83,6 +86,7 @@ impl Default for Buddy {
         Buddy {
             on: false,
             window: false,
+            den: false,
             sound: false,
             mode: 0,
             icon: String::new(),
@@ -186,6 +190,7 @@ impl Buddy {
             self.polled = None;
         }
         self.window = config.buddy_window;
+        self.den = config.buddy && config.buddy_window && config.buddy_den;
         if config.buddy && config.buddy_sound && !self.sound {
             // The column's buddy has no other chance to make them before the first click.
             if !cfg!(test) {
@@ -196,6 +201,11 @@ impl Buddy {
         self.mode = MODES.iter().position(|(value, _)| *value == config.buddy_mode).unwrap_or(0);
         // The font keeps Gollum's face where a hero's rare edition would be.
         self.icon = data::find("gollum").map_or_else(String::new, |entry| data::icon(entry, self.mode == 1, config.pixel_icons));
+    }
+
+    /// Whether the menu keeps room for the buddy's window.
+    pub fn den(&self) -> bool {
+        self.den
     }
 
     /// Puts it on screen for a full draw; `used` is how many rows the menu takes.
@@ -432,6 +442,21 @@ impl Ui {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_window_buddys_rows_stay_blank_without_hiding_menu_items() {
+        let mut ui = super::Ui::new(std::sync::mpsc::channel().0, std::sync::mpsc::channel().0);
+        let items = super::super::ITEMS.len();
+        // Exactly tall enough for every item above his rows.
+        ui.size = (18, items + super::DEN + 1);
+        (ui.buddy.den, ui.step) = (true, 1);
+        assert_eq!((ui.den(), ui.menu_shown()), (super::DEN, items));
+        // One row less: the menu keeps the room.
+        ui.size.1 -= 1;
+        assert_eq!((ui.den(), ui.menu_shown()), (0, items));
+        // Turned off, he has none.
+        (ui.size.1, ui.buddy.den) = (60, false);
+        assert_eq!(ui.den(), 0);
+    }
     use super::*;
 
     #[test]
