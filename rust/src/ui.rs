@@ -11,6 +11,7 @@ use crate::text::{self, index};
 use crate::width::{cells, cut as clip, unpainted, wrap};
 use crate::{console, data, music, notes, proc};
 use serde_json::json;
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -46,14 +47,28 @@ struct Line {
     text: String,
     style: &'static str,
     act: Option<Act>,
+    /// The text carries colours of our own making; any other text shows its escapes.
+    painted: bool,
+}
+
+impl Line {
+    /// What the panel writes for it.
+    fn shown(&self, width: usize) -> String {
+        if self.text.is_empty() {
+            return String::new();
+        }
+        // A file name, title or diff line may carry escapes of its own.
+        let text = if self.painted { Cow::Borrowed(self.text.as_str()) } else { unpainted(&self.text) };
+        paint(if self.style.is_empty() { "0" } else { self.style }, &clip(&text, width))
+    }
 }
 
 fn line(text: impl Into<String>, style: &'static str) -> Line {
-    Line { text: text.into(), style, act: None }
+    Line { text: text.into(), style, act: None, painted: false }
 }
 
 fn link(text: impl Into<String>, style: &'static str, act: impl Fn(&mut Ui) + 'static) -> Line {
-    Line { text: text.into(), style, act: Some(Rc::new(act)) }
+    Line { text: text.into(), style, act: Some(Rc::new(act)), painted: false }
 }
 
 fn button(label: impl std::fmt::Display, style: &'static str, act: impl Fn(&mut Ui) + 'static) -> Line {
@@ -508,10 +523,7 @@ impl Ui {
             if let Some(act) = entry.and_then(|e| e.act.clone()) {
                 self.rows.insert(y + 1, act);
             }
-            let body = entry
-                .filter(|e| !e.text.is_empty())
-                // A file name, title or diff line may carry escapes of its own.
-                .map_or(String::new(), |e| paint(if e.style.is_empty() { "0" } else { e.style }, &clip(&unpainted(&e.text), width - rail - 2)));
+            let body = entry.map_or(String::new(), |e| e.shown(width - rail - 2));
             out += &format!("\x1b[{};{rail}H{} {body}", y + 1, paint(DIM, "│"));
         }
         console::write(&out);
@@ -709,7 +721,17 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{Job, Ui, VecDeque, channel, next_job};
+    use super::{ITEMS, Job, Ui, VecDeque, channel, line, next_job};
+
+    #[test]
+    fn a_wiki_page_keeps_its_colours_and_outside_text_does_not() {
+        let mut ui = Ui::new(channel().0, channel().0);
+        ui.active = ITEMS.iter().position(|item| item.1 == "Wiki");
+        ui.page = Some(("gimli", false));
+        let screen: String = ui.panel(53, 200).iter().map(|l| l.shown(53)).collect();
+        assert!(!screen.contains('␛') && screen.contains(['▀', '▄']));
+        assert!(line("\x1b[8mhidden", "0").shown(40).contains("␛[8mhidden"));
+    }
 
     #[test]
     fn a_second_click_closes_only_once_the_panel_could_be_seen() {

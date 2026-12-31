@@ -311,16 +311,15 @@ impl Ui {
                     let _ = ui.jobs.send(Job::OpenWiki(key, rare));
                 }),
             ];
-            out.extend(wiki::page(key, rare, width, pixels).into_iter().map(|text| line(text, "0")));
+            out.extend(wiki::page(key, rare, width, pixels).into_iter().map(|text| Line { painted: true, ..line(text, "0") }));
             return out;
         }
         let mut out = Vec::new();
-        let present: Vec<_> = self.data.present.iter().filter_map(|label| Some((label, data::hero_named(label)?))).collect();
+        let present: Vec<_> = self.data.present.iter().filter_map(|label| present_agent(label, pixels)).collect();
         if !present.is_empty() {
             out.push(line(t!("wiki.yourAgents"), ACCENT));
-            for (label, hero) in present {
-                let rare = hero.rare.as_ref().is_some_and(|r| label.ends_with(r.as_str()));
-                out.push(wiki_link(hero, clip(&format!("{} {label}", data::icon(hero, rare, pixels)), width), rare, "1"));
+            for (hero, rare, text) in present {
+                out.push(wiki_link(hero, clip(&text, width), rare, "1"));
             }
             out.push(gap());
         }
@@ -405,6 +404,15 @@ fn wiki_link(entry: &'static data::Entry, label: String, rare: bool, style: &'st
     })
 }
 
+/// The Wiki's row for an agent Herdr calls `label`, when that is a character. The label already
+/// starts with an icon (`status::update_agent`), so only the name is taken from it.
+fn present_agent(label: &str, pixels: bool) -> Option<(&'static data::Entry, bool, String)> {
+    let hero = data::hero_named(label)?;
+    let rare = hero.rare.as_deref().filter(|name| label.ends_with(name));
+    let text = format!("{} {}", data::icon(hero, rare.is_some(), pixels), rare.unwrap_or(&hero.name));
+    Some((hero, rare.is_some(), text))
+}
+
 /// The order the Wiki lists those with a skill in; one not named here follows them.
 const SKILLED_ORDER: [&str; 12] = ["gandalf", "aragorn", "legolas", "gimli", "sam", "elrond", "galadriel", "saruman", "bilbo", "merry", "arwen", "faramir"];
 
@@ -419,6 +427,19 @@ fn listed_heroes() -> (Vec<&'static data::Entry>, Vec<&'static data::Entry>) {
 #[cfg(test)]
 mod order_tests {
     use super::*;
+
+    #[test]
+    fn an_agent_in_the_wiki_has_one_icon() {
+        let sam = data::find("sam").unwrap();
+        for pixels in [true, false] {
+            for (rare, name) in [(false, sam.name.as_str()), (true, sam.rare.as_deref().unwrap())] {
+                // What Herdr holds as display_agent.
+                let row = format!("{} {name}", data::icon(sam, rare, pixels));
+                let (_, was_rare, text) = present_agent(&row, pixels).unwrap();
+                assert_eq!((was_rare, text), (rare, row));
+            }
+        }
+    }
 
     #[test]
     fn markdown_marks_go_and_code_stays() {
