@@ -12,6 +12,18 @@
   "menu.setting": { "en": "Settings", "id": "Setting" },
   "menu.opening": { "en": "Opening…", "id": "Membuka…" },
 
+  "update.check": { "en": "Check for update", "id": "Cek update" },
+  "update.checking": { "en": "Checking for an update…", "id": "Mengecek update…" },
+  "update.available": { "en": "v{latest} is out (you have v{version})", "id": "v{latest} sudah rilis (terpasang v{version})" },
+  "update.latest": { "en": "✓ v{version} is up to date.", "id": "✓ v{version} sudah terbaru." },
+  "update.install": { "en": "Update to v{latest}", "id": "Update ke v{latest}" },
+  "update.downloading": { "en": "Downloading v{latest}…", "id": "Mengunduh v{latest}…" },
+  "update.installing": { "en": "Verified. Installing; the menu reopens when done.", "id": "Terverifikasi. Memasang; menu terbuka lagi setelah selesai." },
+  "update.checkFailed": { "en": "Could not check for an update: {why}", "id": "Gagal cek update: {why}" },
+  "update.failed": { "en": "Update failed: {why}", "id": "Update gagal: {why}" },
+  "update.noRelease": { "en": "no release found", "id": "rilis tidak ditemukan" },
+  "update.badHash": { "en": "the download does not match its SHA-256; nothing was installed", "id": "unduhan tidak cocok dengan SHA-256-nya; tidak ada yang dipasang" },
+
   "common.loading": { "en": "Loading…", "id": "Memuat…" },
   "common.reload": { "en": "Reload", "id": "Muat ulang" },
   "common.cancel": { "en": "Cancel", "id": "Batal" },

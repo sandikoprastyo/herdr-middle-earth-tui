@@ -4,6 +4,7 @@
 //! `hme-tui tasks` lists the open tracker tasks and `hme-tui claude-status` is Claude Code's status line;
 //! `hme-tui report <json>` writes the note about a finished turn; `hme-tui doctor` checks the setup;
 //! `hme-tui install` and `hme-tui uninstall` set it all up or take it away;
+//! `hme-tui apply-update <exe>` installs a release the menu downloaded and verified;
 //! `hme-tui faramir <kind>` starts the researcher with his tools and folders locked.
 //! `hme-tui pet` is the buddy's own little window over the terminal.
 #[macro_use]
@@ -39,6 +40,7 @@ mod status;
 mod tasks;
 mod time;
 mod ui;
+mod update;
 mod voice;
 mod width;
 mod wiki;
@@ -58,6 +60,7 @@ fn main() {
         },
         Some(command @ ("install" | "uninstall")) => install::run(command == "uninstall", args),
         Some("faramir") => faramir::run(args),
+        Some("apply-update") => update::apply(std::path::Path::new(&args.next().unwrap_or_default())),
         Some("tasks") => {
             tasks::print();
             Ok(())

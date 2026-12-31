@@ -255,6 +255,8 @@ impl Ui {
             ui.store(json!({ "language": value }));
         });
 
+        out.extend(self.update_lines(width));
+
         let brain = Brain::named(&now.brain).name();
         section(&mut out, t!("set.brain"), brain);
         options(&mut out, &[("omp", "omp"), ("claude", "claude"), ("agy", "agy")], brain, Ui::choose_brain);

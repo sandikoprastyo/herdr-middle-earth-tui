@@ -167,14 +167,20 @@ fn start_outside(shell: &mut Command, line: &str) -> std::io::Result<()> {
     Err(std::io::Error::other(format!("could not start in the background: {why}")))
 }
 
+/// Starts this same binary as nobody's child here, so closing our pane or job leaves it running.
+pub fn detach_outside(args: &[&str]) -> std::io::Result<()> {
+    crate::console::keep_handles_private();
+    let exe = std::env::current_exe()?;
+    let line: Vec<String> = std::iter::once(exe.to_string_lossy().as_ref()).chain(args.iter().copied()).map(quoted).collect();
+    start_outside(&mut command("powershell"), &line.join(" "))
+}
+
 /// Starts this same binary as a background job that outlives the menu.
 pub fn detach_self(args: &[&str]) -> std::io::Result<()> {
-    crate::console::keep_handles_private();
     if FROM_STATUS_LINE.load(Ordering::Relaxed) {
-        let exe = std::env::current_exe()?;
-        let line: Vec<String> = std::iter::once(exe.to_string_lossy().as_ref()).chain(args.iter().copied()).map(quoted).collect();
-        return start_outside(&mut command("powershell"), &line.join(" "));
+        return detach_outside(args);
     }
+    crate::console::keep_handles_private();
     Command::new(std::env::current_exe()?)
         .args(args)
         .stdin(Stdio::null())

@@ -212,11 +212,17 @@ The doctor exits with code 1 only when something needs fixing.
 
 The installer copies the program to `%APPDATA%\herdr\middle-earth\app`, adds the theme to Herdr's `config.toml`, installs the icon font for your user only, adds that font as a fallback in Windows Terminal, and links the menu into Herdr. It also adds `/gandalf` and `/task` to `~\.claude\commands` and `~\.omp\agent\commands`, `/fellowship` to `~\.omp\agent\extensions`, and `/gandalf` for `opencode` and `agy` to `~\.config\opencode\commands` and `~\.gemini\antigravity-cli\skills`. Restart Windows Terminal and any running agent afterwards.
 
-It is safe to run again, and that is also how you update. Your notes, settings and tokens are never overwritten. In `config.toml` the `theme` and `ui` tables are replaced; your keys, terminal and other settings stay. A file of yours is copied to `*.bak-*` before it changes.
+It is safe to run again, and that is also how you update (see [Updating](#updating)). Your notes, settings and tokens are never overwritten. In `config.toml` the `theme` and `ui` tables are replaced; your keys, terminal and other settings stay. A file of yours is copied to `*.bak-*` before it changes.
 
 Upgrading from 1.1.x: the program is now `hme-tui.exe` instead of `menu.exe`. Install the new one as above; it removes the old file. Then update your own shortcuts and your Claude status line if they still name `menu.exe`.
 
 Coming from the earlier TypeScript version: just run the installer. It removes the old program files and keeps your data; Node is no longer needed.
+
+## Updating
+
+Once a day the menu asks GitHub for the latest release. When there is a newer one, **↑ Update** shows at the top of the menu: click it, then **Update to v…** in Settings. The menu downloads `hme-tui.exe`, checks it against the release's `hme-tui.exe.sha256`, runs its `install` and reopens. Nothing is installed without that click, and an older release is never installed. If the download or the check fails, the installed version stays. **Check for update** in Settings looks at once.
+
+The download needs no sign-in, so it works only while the repository is public. It uses the `curl.exe` that comes with Windows.
 
 ## Spaces, tabs and agents
 
@@ -265,6 +271,7 @@ TRELLO_TOKEN=...
 ## Data and privacy
 
 - All settings, notes and uploaded files live in `%APPDATA%\herdr\middle-earth`, outside this repo.
+- Once a day the menu asks `github.com` which release is the latest. It sends no token and nothing about you beyond the request itself.
 - Inbox, Files, Write daily, review and Second pair of eyes **send their content to the model** behind the chosen brain (`omp`, `claude` or `agy`). Do not include confidential data without permission. Reviews skip files such as `.env` and keys, `secrets/` and `credentials/` folders, and files whose changes look like they hold a token, a private key or a quoted `password`, `secret` or `token` value of 8 characters or more. Secrets written any other way are still sent.
 - `omp` and `claude` only read the text the menu sends them: they run with no tools and no MCP servers, and `@file` mentions in that text open nothing. With `claude`, Word, Excel and PowerPoint files are turned into text by `omp`, so they need `omp` installed (no login).
 - **`agy` is less contained.** It has no way to switch its tools off, so the menu denies their permissions for each call (reading and writing files, commands, URLs, MCP) without touching your `agy` settings, and runs it sandboxed in an empty folder. It **can still search the web and start subagents** (image generation included), so text in a note or attachment could talk it into sending parts of what it was given to the web. It also keeps each call in its own conversation history, and adds your global `agy` rules and skills to it. It takes no pictures, and PDF and Office files need `omp` installed.

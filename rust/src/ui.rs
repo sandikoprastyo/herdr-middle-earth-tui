@@ -5,6 +5,7 @@ mod buddy;
 mod inbox;
 mod panels;
 mod settings;
+mod update;
 
 use crate::herdr::{self, layout_of, list, text};
 use crate::text::{self, index};
@@ -261,6 +262,7 @@ struct Ui {
     /// What the loaders fetched for the views.
     data: panels::Data,
     setting: settings::State,
+    update: update::State,
     /// Outlives the views: the chat is still there when opened again.
     buddy: buddy::Buddy,
     jobs: Sender<Job>,
@@ -292,6 +294,7 @@ impl Ui {
             resuming: None,
             data: panels::Data::default(),
             setting: settings::State::default(),
+            update: update::State::default(),
             buddy: buddy::Buddy::default(),
             jobs,
             events,
@@ -476,7 +479,12 @@ impl Ui {
         // Built first: reading a note marks it read, which the badges must reflect.
         let side = shown_side.then(|| self.panel(width - rail - 2, height));
         let unread = |files: bool| self.inbox.iter().filter(|n| n.unread && n.attachments.is_empty() != files).count();
-        let mut menu = vec![if self.opening() { paint(WARN, &clip(&format!("  {}", t!("menu.opening")), rail - 1)) } else { String::new() }];
+        let head = if self.opening() {
+            Some(format!("  {}", t!("menu.opening")))
+        } else {
+            self.update.latest.as_ref().map(|latest| if rail == ICONS { " ↑•".into() } else { format!("  ↑ Update {latest}") })
+        };
+        let mut menu = vec![head.map_or_else(String::new, |head| paint(WARN, &clip(&head, rail - 1)))];
         self.step = if height > ITEMS.len() * 2 + self.den() { 2 } else { 1 };
         let shown = self.menu_shown();
         self.menu_top = self.menu_top.min(ITEMS.len() - shown);
@@ -556,6 +564,8 @@ impl Ui {
                 self.buddy.voice();
                 self.poke();
             }
+        } else if x < self.rail && y == 1 && self.update.latest.is_some() && !self.opening() {
+            self.open(ITEMS.iter().position(|item| item.1 == "Setting"));
         } else if x != self.rail && y >= 2 && (y - 2) % self.step == 0 && (y - 2) / self.step < self.menu_shown() {
             let item = (y - 2) / self.step + self.menu_top;
             // A second click before the panel shows means "open", not "close it again".
@@ -673,6 +683,7 @@ pub fn run() {
 
     let mut ui = Ui::new(jobs, events);
     ui.size = console::size().unwrap_or((FOLDED, 24));
+    ui.update_tick();
     ui.draw();
     ui.fit();
     // Resume after a reboot if it was left on.
@@ -707,6 +718,7 @@ pub fn run() {
         if refresh.elapsed() >= Duration::from_secs(3) {
             refresh = Instant::now();
             ui.refresh_inbox();
+            ui.update_tick();
             if ui.view() == "Worker" {
                 ui.load();
             }
@@ -847,6 +859,18 @@ mod tests {
         assert!(title(&mut ui).ends_with(" ▲ ▼"));
         ui.scroll = usize::MAX;
         assert!(title(&mut ui).ends_with(" ▲"));
+    }
+
+    #[test]
+    fn the_update_notice_opens_settings_on_the_install_button() {
+        let mut ui = Ui::new(channel().0, channel().0);
+        ui.size = (60, 30);
+        ui.click(3, 1);
+        assert_eq!(ui.active, None, "no release, nothing to click");
+        ui.update.latest = Some("999.0.0".into());
+        ui.click(3, 1);
+        assert_eq!(ui.view(), "Setting");
+        assert!(ui.panel(40, 30).iter().any(|l| l.act.is_some() && l.text.contains("999.0.0")));
     }
 
     #[test]
