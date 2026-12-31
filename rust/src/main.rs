@@ -5,6 +5,7 @@
 //! `hme-tui report <json>` writes the note about a finished turn; `hme-tui doctor` checks the setup;
 //! `hme-tui install` and `hme-tui uninstall` set it all up or take it away;
 //! `hme-tui faramir <kind>` starts the researcher with his tools and folders locked.
+//! `hme-tui pet` is the buddy's own little window over the terminal.
 #[macro_use]
 mod text;
 mod brain;
@@ -22,6 +23,7 @@ mod merge;
 mod music;
 mod needs;
 mod notes;
+mod pet;
 mod proc;
 mod report;
 mod secrets;
@@ -33,6 +35,7 @@ mod status;
 mod tasks;
 mod time;
 mod ui;
+mod voice;
 mod width;
 mod wiki;
 mod wizard;
@@ -56,6 +59,10 @@ fn main() {
             Ok(())
         }
         Some("claude-status") => status::claude_line(),
+        Some("pet") => match args.next().as_deref() {
+            Some("--voices") => voice::audition(&args.next().map_or_else(voice::dir, Into::into)),
+            _ => pet::run(),
+        },
         Some("report") => report::run(&args.next().unwrap_or_default()),
         Some("doctor") => {
             if !doctor::check() {

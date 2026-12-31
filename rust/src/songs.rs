@@ -189,7 +189,7 @@ fn compose(song: &Song) -> Vec<f32> {
 }
 
 /// Mono 16-bit WAV, scaled so the loudest moment sits just under clipping.
-fn wav(samples: &[f32]) -> Vec<u8> {
+pub fn wav(samples: &[f32], loudest: f64) -> Vec<u8> {
     let peak = samples.iter().fold(0f64, |peak, s| peak.max(f64::from(s.abs())));
     let data = samples.len() as u32 * 2;
     let mut file = Vec::with_capacity(44 + data as usize);
@@ -206,7 +206,7 @@ fn wav(samples: &[f32]) -> Vec<u8> {
     file.extend(b"data");
     file.extend(data.to_le_bytes());
     for &s in samples {
-        file.extend(((f64::from(s) / peak * 29000.0 + 0.5).floor() as i16).to_le_bytes());
+        file.extend(((f64::from(s) / peak * loudest + 0.5).floor() as i16).to_le_bytes());
     }
     file
 }
@@ -220,7 +220,7 @@ pub fn build(dir: &Path) -> Result<(), String> {
             .filter(|song| !dir.join(song.file).exists())
             .map(|song| {
                 let file = dir.join(song.file);
-                s.spawn(move || crate::data::write_atomic(&file, wav(&compose(song))).map_err(|e| format!("{}: {e}", file.display())))
+                s.spawn(move || crate::data::write_atomic(&file, wav(&compose(song), 29000.0)).map_err(|e| format!("{}: {e}", file.display())))
             })
             .collect();
         jobs.into_iter().try_for_each(|job| job.join().map_err(|_| "song".to_string())?)

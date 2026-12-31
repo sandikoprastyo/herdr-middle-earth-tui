@@ -5,7 +5,7 @@ use crate::brain::Brain;
 use crate::figcraft;
 use crate::herdr::{self, list, text};
 use crate::wizard::{self, Door, Wanted, found};
-use crate::{data, font, proc, songs};
+use crate::{data, font, pet, proc, songs};
 use regex_lite::Regex;
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
@@ -753,6 +753,8 @@ fn add_commands(home: &Path) -> Result<(), String> {
 pub fn install(paths: &Paths, options: Options, source: &Path) -> Result<(), String> {
     let (data, app) = (paths.data(), paths.app());
     let exe = place_exe(source, &app)?;
+    // It still runs the old program; a menu opened from here on starts the new one.
+    pet::stop(&data);
     put(&app.join("herdr-plugin.toml"), plugin_manifest(&exe).as_bytes())?;
     put(&data.join("backdrop.png"), BACKDROP)?;
     for (name, sound) in SOUNDS {
@@ -905,6 +907,7 @@ pub fn uninstall(paths: &Paths, options: Options) -> Result<(), String> {
         }
     }
     stop_music(&data);
+    pet::stop(&data);
     remove_app(&app)?;
     say(t!("uninstall.done", data = data.display()));
     Ok(())

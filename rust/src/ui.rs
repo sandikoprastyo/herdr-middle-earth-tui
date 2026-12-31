@@ -535,7 +535,8 @@ impl Ui {
         if x < self.rail && self.buddy.hit(y) {
             // As with the menu items: a second click before the chat shows does not close it.
             if !self.buddy.chat || !self.opening() {
-                self.toggle_chat();
+                self.buddy.voice();
+                self.poke();
             }
         } else if x != self.rail && y >= 2 && (y - 2) % self.step == 0 && (y - 2) / self.step < self.menu_shown() {
             let item = (y - 2) / self.step + self.menu_top;
@@ -640,6 +641,7 @@ pub fn run() {
     let (jobs, queue) = channel();
     let pane = std::env::var("HERDR_PANE_ID").unwrap_or_default();
     let failures = events.clone();
+    let own = pane.clone();
     thread::spawn(move || work(pane, queue, failures));
     let reader = events.clone();
     thread::spawn(move || {
@@ -683,6 +685,7 @@ pub fn run() {
             ui.fit();
         }
         ui.buddy_tick(Instant::now());
+        ui.answer_pet(&own);
         if refresh.elapsed() >= Duration::from_secs(3) {
             refresh = Instant::now();
             ui.refresh_inbox();

@@ -162,6 +162,9 @@ pub struct Config {
     /// The floating buddy, and which side of it talks: "smeagol" or "gollum".
     pub buddy: bool,
     pub buddy_mode: String,
+    /// The buddy stands in its own window over the terminal instead of the menu column.
+    pub buddy_window: bool,
+    pub buddy_sound: bool,
     /// "omp" or "claude": the CLI that answers as Gandalf.
     pub brain: String,
     /// What characters are started with; empty means the agent's own default.
@@ -185,6 +188,8 @@ fn merged(file: &std::path::Path) -> Map<String, Value> {
     all.insert("brain".into(), json!("omp"));
     all.insert("buddy".into(), json!(true));
     all.insert("buddyMode".into(), json!("smeagol"));
+    all.insert("buddyWindow".into(), json!(true));
+    all.insert("buddySound".into(), json!(true));
     if let Some(Value::Object(saved)) = read_json(file) {
         all.extend(saved);
     }
@@ -213,6 +218,8 @@ pub fn config() -> Config {
         auto_report: on("autoReport"),
         buddy: on("buddy"),
         buddy_mode: text("buddyMode"),
+        buddy_window: on("buddyWindow"),
+        buddy_sound: on("buddySound"),
         brain: text("brain"),
         light_model: text("lightModel"),
         light_effort: text("lightEffort"),

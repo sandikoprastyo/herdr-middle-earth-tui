@@ -4,7 +4,9 @@
 use super::*;
 use crate::brain::Brain;
 use crate::data::{self, Config};
+use crate::pet;
 use crate::sprite::sprite;
+use crate::voice::{self, Cue};
 use crate::text::{at, fill};
 use crate::time;
 use crate::width::{cells, unpainted};
@@ -36,6 +38,7 @@ const IDLE: [[usize; 5]; 2] = [
 const LATE: [usize; 2] = [index("buddy.late.smeagol"), index("buddy.late.gollum")];
 const BLOCKED: [usize; 2] = [index("buddy.blocked.smeagol"), index("buddy.blocked.gollum")];
 const DONE: [usize; 2] = [index("buddy.done.smeagol"), index("buddy.done.gollum")];
+const CLICK: [usize; 2] = [index("buddy.click.smeagol"), index("buddy.click.gollum")];
 
 struct Turn {
     /// `None` is the person, else the mode that answered.
@@ -45,6 +48,9 @@ struct Turn {
 
 pub struct Buddy {
     pub on: bool,
+    /// It stands in its own window, so the column stays empty.
+    window: bool,
+    sound: bool,
     mode: usize,
     icon: String,
     /// The chat is what the panel shows.
@@ -76,6 +82,8 @@ impl Default for Buddy {
         let now = Instant::now();
         Buddy {
             on: false,
+            window: false,
+            sound: false,
             mode: 0,
             icon: String::new(),
             chat: false,
@@ -173,6 +181,18 @@ impl Buddy {
     /// Takes the settings, before anything is drawn from them.
     pub fn follow(&mut self, config: &Config) {
         self.on = config.buddy;
+        if config.buddy_window && !self.window {
+            // Start the window at the next tick rather than at the next poll.
+            self.polled = None;
+        }
+        self.window = config.buddy_window;
+        if config.buddy && config.buddy_sound && !self.sound {
+            // The column's buddy has no other chance to make them before the first click.
+            if !cfg!(test) {
+                voice::prepare();
+            }
+        }
+        self.sound = config.buddy && config.buddy_sound;
         self.mode = MODES.iter().position(|(value, _)| *value == config.buddy_mode).unwrap_or(0);
         // The font keeps Gollum's face where a hero's rare edition would be.
         self.icon = data::find("gollum").map_or_else(String::new, |entry| data::icon(entry, self.mode == 1, config.pixel_icons));
@@ -186,7 +206,7 @@ impl Buddy {
     }
 
     fn frame_rows(&self, height: usize) -> Vec<(usize, String)> {
-        if !self.on {
+        if !self.on || self.window {
             return Vec::new();
         }
         let face = format!("{} {}", self.icon, self.name());
@@ -211,6 +231,12 @@ impl Buddy {
         self.next = now + EVERY;
     }
 
+    pub(super) fn voice(&self) {
+        if self.sound {
+            voice::play(self.mode, Cue::Click);
+        }
+    }
+
     /// A built-in line, chosen by the clock and the turn; no model is asked.
     fn idle(&mut self, hour: u16, now: Instant) {
         let late = !(5..23).contains(&hour) && self.remarks % 2 == 0;
@@ -228,6 +254,14 @@ impl Ui {
         }
         if self.buddy.polled.is_none_or(|at| now - at >= POLL) {
             self.buddy.polled = Some(now);
+            if self.buddy.window {
+                self.background(pet::ensure, |ui, started| {
+                    if let Err(error) = started {
+                        ui.say(error, BAD);
+                    }
+                });
+                return;
+            }
             self.background(herdr::agents, |ui, reply| {
                 let Ok(reply) = reply else { return };
                 let agents = list(&reply["agents"]);
@@ -239,7 +273,7 @@ impl Ui {
                 buddy.agents = Some(agents.iter().map(|a| (text(&a["pane_id"]).to_string(), text(&a["agent_status"]).to_string())).collect());
             });
         }
-        if now - self.buddy.stepped < STEP {
+        if self.buddy.window || now - self.buddy.stepped < STEP {
             return;
         }
         self.buddy.stepped = now;
@@ -269,6 +303,27 @@ impl Ui {
         // Before drawing, so a slow resize shows as opening.
         self.fit();
         self.draw();
+    }
+
+    /// A click on the buddy, here or on its window: the chat opens or closes, and it says hello.
+    pub(super) fn poke(&mut self) {
+        self.toggle_chat();
+        if self.buddy.chat {
+            let key = CLICK[self.buddy.mode];
+            self.buddy.remark(at(key).to_string(), Instant::now());
+            self.draw();
+        }
+    }
+
+    /// Takes up a click on the buddy's window that was meant for this menu's `pane`.
+    pub(super) fn answer_pet(&mut self, pane: &str) {
+        let request = pet::chat_request();
+        if std::fs::read_to_string(&request).is_ok_and(|asked| asked == pane) {
+            let _ = std::fs::remove_file(request);
+            if self.buddy.on {
+                self.poke();
+            }
+        }
     }
 
     fn type_chat(&mut self, text: &str) {
@@ -344,6 +399,11 @@ impl Ui {
         }
         if buddy.pending.is_some() {
             out.extend([line(t!("buddy.thinking"), WARN), gap()]);
+        }
+        // In the column its bubble shows this; the window has none yet.
+        if let Some((said, _)) = buddy.said.as_ref().filter(|_| buddy.window) {
+            out.extend(wrapped(said, width, ACCENT));
+            out.push(gap());
         }
         if let Some(why) = &buddy.failed {
             out.extend(wrapped(why, width, BAD));
