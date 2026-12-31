@@ -14,32 +14,40 @@ How to publish a release without Gandalf. Replace `X.Y.Z` with the new version.
    cd ..
    ```
 
-3. Commit both files.
+3. Write the notes in [`CHANGELOG.md`](../CHANGELOG.md), above the previous version, under a heading of exactly this form:
+
+   ```markdown
+   ## X.Y.Z - YYYY-MM-DD
+   ```
+
+   Group the changes under `### Added`, `### Changed` and `### Fixed` (leave out empty groups), written for the people who use the program. `git log --oneline vPREVIOUS..HEAD` lists what went in. This section, up to the next `## ` heading, becomes the text of the GitHub release, so use full URLs for links in it.
+
+4. Commit all three files.
 
    ```powershell
-   git add rust/Cargo.toml rust/Cargo.lock
+   git add CHANGELOG.md rust/Cargo.toml rust/Cargo.lock
    git commit -m "chore: set version X.Y.Z"
    ```
 
-4. Push the commit.
+5. Push the commit.
 
    ```powershell
    git push
    ```
 
-5. Tag it.
+6. Tag it.
 
    ```powershell
    git tag vX.Y.Z
    ```
 
-6. Push the tag. This starts the release in [`.github/workflows/release.yml`](workflows/release.yml).
+7. Push the tag. This starts the release in [`.github/workflows/release.yml`](workflows/release.yml).
 
    ```powershell
    git push origin vX.Y.Z
    ```
 
-7. Check the result.
+8. Check the result.
 
    ```powershell
    gh run watch
@@ -50,5 +58,6 @@ How to publish a release without Gandalf. Replace `X.Y.Z` with the new version.
 
 - `rust/Cargo.lock` must be in the version commit, because CI runs `cargo test` and `cargo build` with `--locked`.
 - Commit any other change meant for this release before you create the tag.
+- CI stops before building if the tagged commit's `CHANGELOG.md` has no section for the version.
 - `gh workflow run release` on a branch (the default branch unless you pass `--ref`) only tests, builds and uploads the artifact; it publishes nothing. With `--ref` set to a `v*` tag, it does publish.
 - If CI fails after you pushed the tag, do not move the tag. Fix the problem, then release a new version.

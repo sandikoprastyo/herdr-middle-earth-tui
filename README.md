@@ -4,6 +4,8 @@ A Lord of the Rings theme for the terminal version of [Herdr](https://herdr.dev/
 
 Inspired by herdr-middle-earth by joaovitorwoliveira. This project is built only for the Herdr **TUI** and reuses some of that project's artwork, sounds and code under the MIT license (see [NOTICE](NOTICE) and [Credits](#credits-and-disclaimer)). It is not affiliated with Herdr or with the original project.
 
+**[Download the latest release](https://github.com/sandikoprastyo/herdr-middle-earth-tui/releases/latest)** (Windows) · [How to install](#install) · [Changelog](CHANGELOG.md)
+
 The menu speaks **English** (the default) or **Indonesian**: click **⚙ Settings** and pick one under **Language / Bahasa**. It applies at once, to the menu, the sidebar status, the wiki, and the language Gandalf, the daily update and reviews answer in. Character and place names are not translated.
 
 ## Screenshots
@@ -24,9 +26,14 @@ The **Changes** menu. Screenshots use sample projects.
 - **Ready to merge**, at the top of **Changes**: worktrees with commits the main branch (the remote's default, else `main` or `master`) does not have, how many, and whether merging would conflict, checked with `git merge-tree` without touching a working tree. **Ask for review** sends the branch's diff to Gandalf. **Merge** appears only without conflicts and with both worktrees clean, asks you to confirm, and checks again before running. It never pushes, forces, resets or removes a branch or worktree, and it does not merge while the main worktree has an unfinished merge, cherry-pick, revert or rebase. Git hooks set in the repo are not run, and git never fetches here: in a partial clone, a diff or merge that needs a missing object fails. Needs git 2.38+.
 - **Needs you**, at the top of **Worker**: agents waiting for a permission or an answer, and agents with words typed but not sent. A click jumps to the pane; the menu never presses a key or answers. Unsent text is detected for `claude`, `omp` and `agy` only, by the colors of their input box; on a screen without colors, and for other harnesses, only the waiting state is shown.
 - **Auto report** (on by default, off in Settings): when an agent finishes a turn that left a commit, a changed file or a `*.result.md` in `%APPDATA%\herdr\middle-earth\handoff`, a three-line note lands in the Inbox: what got done, what was not tested, and the commit and branch. It is read from git and that file, without calling a model and without copying the agent's screen. One note per turn. Agents that share a folder can show up in each other's note.
-- **Buddy** (on by default, off or switched in Settings): Gollum lives in a small window of his own over Windows Terminal, wide-eyed and pleading as Sméagol, narrow-eyed and grinning as Gollum. He crawls, scurries, squats and looks about, startles when clicked, kicks when picked up and lands in a heap when dropped. He keeps off your text: a few times a second he asks Windows (UI Automation, read-only) which cells of the terminal are blank and stands only on those, low ones first. When text appears under him he moves, shrinks to a smaller size if only that fits, and hides if nothing does; on a full screen you will not see much of him. This is not instant: new text can sit under him for up to about half a second, and while you drag him or he falls he can be over text. What is read is turned into blank-or-not in memory and dropped; nothing is stored or sent. The menu keeps a few blank rows at its foot for him, so there is normally a spot for him there. In Settings he can be told to stay put, and the menu to keep no rows. He never takes the keyboard, and hides when another application or a tab not showing Herdr is in front. Click him to open the chat in the current tab's menu. He has a voice of his own, made on your machine by the Windows speech engine: he speaks when clicked, picked up or dropped, and now and then mutters to himself (mute him in Settings). He can be kept floating below the menu items instead, where he also remarks while idle and when an agent gets blocked or finishes; those are built-in lines, no model is called and nothing leaves the machine. In the chat, **Sméagol** (default) is friendly, for brainstorming and explaining code; **Gollum** argues against your idea. Only what you type in that chat goes to the model, the light one of your Gandalf brain, with no tools: it cannot open, edit or run anything. The chat is kept until that menu closes.
+- **Buddy** (on by default, off or switched in Settings): Gollum lives in a small window of his own over Windows Terminal, wide-eyed and pleading as Sméagol, narrow-eyed and grinning as Gollum. He crawls, scurries, squats and looks about, startles when clicked, kicks when picked up and lands in a heap when dropped.
+  - **He keeps off your text:** a few times a second he asks Windows (UI Automation, read-only) which cells of the terminal are blank and stands only on those, low ones first. When text appears under him he moves, shrinks to a smaller size if only that fits, and hides if nothing does; on a full screen you will not see much of him. This is not instant: new text can sit under him for up to about half a second, and while you drag him or he falls he can be over text. What is read is turned into blank-or-not in memory and dropped; nothing is stored or sent. The menu keeps a few blank rows at its foot for him, so there is normally a spot for him there. In Settings he can be told to stay put, and the menu to keep no rows. He never takes the keyboard, and hides when another application or a tab not showing Herdr is in front.
+  - **Voice:** he has a voice of his own, made on your machine by the Windows speech engine: he speaks when clicked, picked up or dropped, and now and then mutters to himself (mute him in Settings). He can be kept floating below the menu items instead, where he also remarks while idle and when an agent gets blocked or finishes; those are built-in lines, no model is called and nothing leaves the machine.
+  - **Chat:** click him to open it in the current tab's menu. **Sméagol** (default) is friendly, for brainstorming and explaining code; **Gollum** argues against your idea. Only what you type in that chat goes to the model, the light one of your Gandalf brain, with no tools: it cannot open, edit or run anything. The chat is kept until that menu closes.
 - **Second pair of eyes** (off by default, spends model quota): another run checks an agent's report against its diff and puts the verdict in the Inbox.
 - **Ask about your day** in an Inbox note ("what did I do today", "daily hari ini gua ngapain"): Gandalf answers from the same data **Write daily** uses, in your daily format. Only a note that asks this sends that data to the model; its follow-ups do too. The data includes the first lines of today's `*.result.md` reports in the handoff folder, minus lines that look like a key or password.
+- **Faramir**, a researcher: ask `/gandalf` what is new in a field or which option to pick, and he answers from primary sources, without a shell and able to write only his reports. What is and is not locked is under [Supported agent harnesses](#supported-agent-harnesses).
+- **Updates from the menu:** **↑ Update** shows when a newer release is out, and the installed version shows at the foot of the menu. See [Updating](#updating).
 - A Windows Terminal profile with a backdrop.
 - A pixel icon for every character and place in the sidebar, through an icon font built at install time. Outside Windows Terminal the icons show as boxes; switch to emoji in the Settings menu.
 - A menu on the right:
@@ -119,7 +126,7 @@ Choose **one** of the two options.
 
 **Option A: from a release**
 
-1. Download `hme-tui.exe` from the [latest release](https://github.com/sandikoprastyo/herdr-middle-earth-tui/releases/latest).
+1. Open the [latest release](https://github.com/sandikoprastyo/herdr-middle-earth-tui/releases/latest) and, under **Assets**, download `hme-tui.exe`.
 2. Open PowerShell in the folder you downloaded it to.
 3. Run:
 
@@ -130,7 +137,7 @@ Unblock-File .\hme-tui.exe
 
 You can also double-click `hme-tui.exe`: opened without a command, it shows a menu to install, or to copy a prompt for your agent CLI.
 
-The program is not code-signed. `hme-tui.exe.sha256` beside it in the release holds its checksum.
+The program is not code-signed, so Windows may warn about it. To check the download, compare the output of `(Get-FileHash .\hme-tui.exe).Hash` with the value in `hme-tui.exe.sha256` from the same release (upper or lower case does not matter).
 
 **Option B: from source**
 
@@ -216,13 +223,11 @@ It is safe to run again, and that is also how you update (see [Updating](#updati
 
 Upgrading from 1.1.x: the program is now `hme-tui.exe` instead of `menu.exe`. Install the new one as above; it removes the old file. Then update your own shortcuts and your Claude status line if they still name `menu.exe`.
 
-Coming from the earlier TypeScript version: just run the installer. It removes the old program files and keeps your data; Node is no longer needed.
-
 ## Updating
 
-Once a day the menu asks GitHub for the latest release. When there is a newer one, **↑ Update** shows at the top of the menu: click it, then **Update to v…** in Settings. The menu downloads `hme-tui.exe`, checks it against the release's `hme-tui.exe.sha256`, runs its `install` and reopens. Nothing is installed without that click, and an older release is never installed. If the download or the check fails, the installed version stays. **Check for update** in Settings looks at once. The installed version shows at the foot of the menu where there is room for it.
+Once a day the menu asks GitHub for the latest release. When there is a newer one, **↑ Update** shows at the top of the menu: click it, then **Update to v…** in Settings. The menu downloads `hme-tui.exe`, checks it against the release's `hme-tui.exe.sha256`, runs its `install` and reopens. Nothing is installed without that click, and an older release is never installed. If the download or the check fails, the installed version stays. **Check for update** in Settings looks at once. The installed version shows at the foot of the menu where there is room for it. The download needs no sign-in and uses the `curl.exe` that comes with Windows.
 
-The download needs no sign-in, so it works only while the repository is public. It uses the `curl.exe` that comes with Windows.
+To update by hand, which versions before 1.6.0 need, download the new `hme-tui.exe` and run `.\hme-tui.exe install` as in [Install](#install). What changed in each version is in the [changelog](CHANGELOG.md).
 
 ## Spaces, tabs and agents
 
@@ -315,7 +320,7 @@ cargo build --release
 
 Text goes in `rust/data/text.json`, one key with both languages; a missing key or language fails the build. To try the installer without touching your own setup, point `APPDATA`, `LOCALAPPDATA` and `USERPROFILE` at empty folders and run `hme-tui install --no-herdr --no-font` (`--no-font` leaves the registry alone).
 
-A pushed tag such as `v1.0.0` makes GitHub Actions build `hme-tui.exe` and publish it as a release.
+A pushed tag such as `v1.0.0` makes GitHub Actions build `hme-tui.exe` and publish it as a release, with that version's section of [CHANGELOG.md](CHANGELOG.md) as its notes. The steps are in [.github/RELEASING.md](.github/RELEASING.md).
 
 ## Credits and disclaimer
 
