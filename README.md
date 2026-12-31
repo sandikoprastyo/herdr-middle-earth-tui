@@ -18,7 +18,7 @@ The **Changes** menu. Screenshots use sample projects.
 
 ## What you get
 
-- Mordor (dark) and Shire (light) colours, a character name for each agent, a realm name for each space, and notification sounds. A name stays with the agent's session, also after a restart. Eleven characters have a role (Gandalf, Aragorn, Legolas, Gimli, Sam, Elrond, Galadriel, Saruman, Bilbo, Merry, Arwen): only an agent that `/gandalf` starts under that name, such as `legolas` or `legolas-2`, wears it, and its Wiki page says what it does. The one agent you call `/gandalf` in wears Gandalf. Every other agent gets a random name from the rest.
+- Mordor (dark) and Shire (light) colours, a character name for each agent, a realm name for each space, and notification sounds. A name stays with the agent's session, also after a restart. Twelve characters have a role (Gandalf, Aragorn, Legolas, Gimli, Sam, Elrond, Galadriel, Saruman, Bilbo, Merry, Arwen, Faramir): only an agent that `/gandalf` starts under that name, such as `legolas` or `legolas-2`, wears it, and its Wiki page says what it does. The one agent you call `/gandalf` in wears Gandalf. Every other agent gets a random name from the rest.
 - A Windows notification when an agent finishes or needs an answer (can be turned off in Settings).
 - In **Worker**: a board with each agent's task, time and last report; a warning when two agents change the same repo; and **Continue last night**, which asks stalled agents to go on after you confirm, and never answers a trust or permission prompt.
 - **Ready to merge**, at the top of **Changes**: worktrees with commits the main branch (the remote's default, else `main` or `master`) does not have, how many, and whether merging would conflict, checked with `git merge-tree` without touching a working tree. **Ask for review** sends the branch's diff to Gandalf. **Merge** appears only without conflicts and with both worktrees clean, asks you to confirm, and checks again before running. It never pushes, forces, resets or removes a branch or worktree, and it does not merge while the main worktree has an unfinished merge, cherry-pick, revert or rebase. Git hooks set in the repo are not run, and git never fetches here: in a partial clone, a diff or merge that needs a missing object fails. Needs git 2.38+.
@@ -64,6 +64,10 @@ Some features need a particular harness:
 | `/fellowship` | `omp` |
 | `/gandalf` | `omp`, `claude`, `agy` or `opencode` |
 | `/task` | `omp` or `claude` |
+
+Faramir works with the `faramir-research` skill, which the installer adds for all four: explore (what is new) or research (compare and recommend), from primary sources. Reports are also saved to `Research\` in your notes folder, which **Write daily** does not read.
+
+Faramir's limits are instructions only; the program does not enforce them. The skill tells him not to touch your code, run what he finds, send anything out or write anywhere but his report, but the agent keeps every tool and permission it was started with (`omp` approves all tools by default), and a hostile page or repository may talk it into breaking those rules. Do not let him read untrusted material where secrets or work you cannot lose are within reach.
 
 The installer adds these commands; see [extras/](extras/) for what each one does.
 

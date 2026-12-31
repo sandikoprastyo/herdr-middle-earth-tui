@@ -24,8 +24,10 @@ pub const EXE: &str = "hme-tui.exe";
 /// The program's name up to 1.1.1.
 const OLD_EXE: &str = "menu.exe";
 const OMP_GANDALF: &str = include_str!("../../extras/omp/commands/gandalf.md");
-/// The slash commands of extras/, each with its place under the user's profile folder.
-const COMMANDS: [(&str, &str); 6] = [
+/// Faramir's research skill: the same file for every agent that reads skills.
+const RESEARCH_SKILL: &str = include_str!("../../extras/skills/faramir-research/SKILL.md");
+/// The slash commands and skills of extras/, each with its place under the user's profile folder.
+const COMMANDS: [(&str, &str); 10] = [
     (r".claude\commands\gandalf.md", include_str!("../../extras/claude/commands/gandalf.md")),
     (r".claude\commands\task.md", include_str!("../../extras/claude/commands/task.md")),
     (r".omp\agent\commands\gandalf.md", OMP_GANDALF),
@@ -33,6 +35,10 @@ const COMMANDS: [(&str, &str); 6] = [
     (r".omp\agent\extensions\fellowship.ts", include_str!("../../extras/omp/extensions/fellowship.ts")),
     // opencode takes omp's file as it is.
     (r".config\opencode\commands\gandalf.md", OMP_GANDALF),
+    (r".claude\skills\faramir-research\SKILL.md", RESEARCH_SKILL),
+    (r".omp\agent\skills\faramir-research\SKILL.md", RESEARCH_SKILL),
+    (r".config\opencode\skills\faramir-research\SKILL.md", RESEARCH_SKILL),
+    (r".gemini\antigravity-cli\skills\faramir-research\SKILL.md", RESEARCH_SKILL),
 ];
 /// agy has no command files: a skill is its slash command. Made from omp's text, so they can't drift.
 const AGY_SKILL: &str = r".gemini\antigravity-cli\skills\gandalf\SKILL.md";
@@ -44,7 +50,7 @@ fn agy_gandalf() -> String {
     format!("---\nname: gandalf\ndescription: Only when the user types /gandalf. Don't use for any other request.\n---{body}")
 }
 
-/// Every command file with what it holds.
+/// Every command and skill file with what it holds.
 fn commands() -> impl Iterator<Item = (&'static str, Cow<'static, str>)> {
     COMMANDS.into_iter().map(|(name, content)| (name, Cow::Borrowed(content))).chain([(AGY_SKILL, Cow::Owned(agy_gandalf()))])
 }
@@ -686,7 +692,7 @@ fn holds(file: &Path, text: &str) -> bool {
     std::fs::read_to_string(file).is_ok_and(|old| old.replace("\r\n", "\n") == text.replace("\r\n", "\n"))
 }
 
-/// Writes the slash commands. A different file of the same name is copied aside first.
+/// Writes the slash commands and skills. A different file of the same name is copied aside first.
 fn add_commands(home: &Path) -> Result<(), String> {
     let mut added = false;
     for (name, content) in commands() {
@@ -856,6 +862,10 @@ pub fn uninstall(paths: &Paths, options: Options) -> Result<(), String> {
         let file = paths.home.join(name);
         if holds(&file, &content) {
             remove(&file);
+            // A skill has a folder of its own; it stays if something else is in it.
+            if let Some(folder) = file.parent().filter(|_| file.ends_with("SKILL.md")) {
+                let _ = std::fs::remove_dir(folder);
+            }
         }
     }
     stop_music(&data);
@@ -1014,6 +1024,9 @@ command = "node C:/Users/x/AppData/Roaming/herdr/middle-earth/rail.js --toggle"
         uninstall(&paths, options).unwrap();
         assert!(!own.exists() && std::fs::read_to_string(&ours).unwrap() == "changed by me", "only untouched commands go");
         assert!(!paths.app().exists() && !paths.fragment().exists());
+        for (name, _) in commands().filter(|(name, _)| name.ends_with("SKILL.md")) {
+            assert!(!paths.home.join(name).parent().unwrap().exists(), "{name}: its folder goes too");
+        }
         assert!(font_files(&paths.fonts()).is_empty());
         assert!(!paths.herdr().join("sounds").join("done-alert.mp3").exists());
         assert!(!std::fs::read_to_string(&terminal).unwrap().contains(font::FAMILY));

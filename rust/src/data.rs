@@ -271,9 +271,9 @@ mod tests {
     }
 
     #[test]
-    fn the_eleven_roles_have_a_skill_in_both_languages() {
+    fn the_twelve_roles_have_a_skill_in_both_languages() {
         let roles: Vec<_> = heroes().iter().filter(|h| h.has_role()).map(|h| h.key.as_str()).collect();
-        let mut expected = ["gandalf", "aragorn", "legolas", "gimli", "sam", "elrond", "galadriel", "saruman", "bilbo", "merry", "arwen"];
+        let mut expected = ["gandalf", "aragorn", "legolas", "gimli", "sam", "elrond", "galadriel", "saruman", "bilbo", "merry", "arwen", "faramir"];
         let mut sorted = roles.clone();
         sorted.sort_unstable();
         expected.sort_unstable();

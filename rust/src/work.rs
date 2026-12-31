@@ -488,18 +488,22 @@ fn mentions(name: &str, key: &str) -> bool {
 }
 
 /// First lines of the vault notes named after the ticket keys, for real ticket titles.
-fn vault_notes(keys: &[String]) -> Vec<String> {
-    let dir = data::config().notes_dir;
+/// Faramir's reports in `Research` are left out: they quote pages from the web.
+fn vault_notes(dir: &str, keys: &[String]) -> Vec<String> {
     if dir.is_empty() {
         return Vec::new();
     }
     let mut files = Vec::new();
-    files_below(Path::new(&dir), ".md", &mut files);
+    files_below(Path::new(dir), ".md", &mut files);
+    files.retain(|f| {
+        let top = f.strip_prefix(dir).ok().and_then(|p| p.components().next());
+        !top.is_some_and(|c| c.as_os_str().eq_ignore_ascii_case("Research"))
+    });
     keys.iter()
         .flat_map(|key| {
             files
                 .iter()
-                .filter(|f| mentions(&f.strip_prefix(&dir).unwrap_or(f).to_string_lossy().to_uppercase(), key))
+                .filter(|f| mentions(&f.strip_prefix(dir).unwrap_or(f).to_string_lossy().to_uppercase(), key))
                 .take(2)
                 .filter_map(|f| {
                     let body = String::from_utf8_lossy(&std::fs::read(f).ok()?).into_owned();
@@ -553,7 +557,7 @@ fn facts() -> String {
         "mr_dibuat_hari_ini": created.map_or_else(Vec::new, |c| c.iter().map(|m| format!("{} {} [{}]", m.id, m.title, m.state)).collect()),
         "hasil_kerja_hari_ini": results_today(),
         "judul_kerja_tanpa_bukti_hasil": session_titles(),
-        "catatan_vault": vault_notes(&keys),
+        "catatan_vault": vault_notes(&data::config().notes_dir, &keys),
         "sumber_gagal": failed,
     });
     scrub(&mut all);
@@ -629,6 +633,18 @@ mod tests {
 
     fn setup(repo: &str, args: &[&str]) {
         assert!(Command::new("git").args(["-C", repo]).args(args).output().unwrap().status.success(), "git {args:?}");
+    }
+
+    #[test]
+    fn research_reports_stay_out_of_the_daily() {
+        let dir = std::env::temp_dir().join(format!("hme-vault-{}", std::process::id()));
+        for (folder, note) in [("Research", "from the web"), ("Tickets", "my own note")] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+            std::fs::write(dir.join(folder).join("SCRUM-1.md"), note).unwrap();
+        }
+        let notes = vault_notes(&dir.to_string_lossy(), &["SCRUM-1".to_string()]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(notes, ["SCRUM-1.md:\nmy own note"]);
     }
 
     #[test]

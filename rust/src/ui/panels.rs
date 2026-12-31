@@ -367,7 +367,7 @@ fn wiki_link(entry: &'static data::Entry, label: String, rare: bool, style: &'st
 }
 
 /// The order the Wiki lists those with a skill in; one not named here follows them.
-const SKILLED_ORDER: [&str; 11] = ["gandalf", "aragorn", "legolas", "gimli", "sam", "elrond", "galadriel", "saruman", "bilbo", "merry", "arwen"];
+const SKILLED_ORDER: [&str; 12] = ["gandalf", "aragorn", "legolas", "gimli", "sam", "elrond", "galadriel", "saruman", "bilbo", "merry", "arwen", "faramir"];
 
 /// The characters as the Wiki lists them: those with a skill, then the rest as they are stored.
 /// Only for showing: names are drawn from `data::heroes` itself.

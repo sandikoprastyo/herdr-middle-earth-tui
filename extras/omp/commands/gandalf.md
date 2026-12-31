@@ -43,9 +43,11 @@ One task, one character: the one the user names, else the one whose job fits the
 | `bilbo` | translation, i18n | edit text and locale files | change behaviour |
 | `merry` | environment and repo setup | install project dependencies, edit local config | change global or system settings without approval |
 | `arwen` | UI design (use the FigCraft MCP if available) | design, edit UI code | change logic behind the UI |
+| `faramir` | technology research (compare, recommend) and exploration (what is new), with the `faramir-research` skill | search and read the web, clone repos to a temp folder to read, write the report | edit project code, install or run what he finds, sign in anywhere, send anything out |
 
 Models come from the user's settings (menu Settings): read `%APPDATA%\herdr\middle-earth\config.json` before picking. The light pair is `lightModel` and `lightEffort`, the heavy pair `heavyModel` and `heavyEffort`. Every character and a plain worker use the light pair. The heavy pair only for:
 - `elrond` on a heavy decision: a design or architecture choice that is hard to undo.
+- `faramir` in research mode (compare, recommend, check a claim). His explore mode (what is new, candidates) uses the light pair.
 - A task the light model has already failed once: tell the user first, then start a new agent on the heavy pair.
 
 An empty or missing value means the agent's own default: pass no flag for it. Never fill in a model or effort yourself. A value is passed as written; if the CLI refuses it, tell the user instead of picking another.
@@ -79,7 +81,7 @@ Show the task, the character and its model and effort (or "default") in a few li
 If the new agent asks whether to trust the folder, do not answer: that is the user's decision. Tell them and wait.
 
 ## 5. Draft the brief
-Only from what you actually know from this conversation and the repo; check paths before naming them. Unknowns go under "Open questions" instead of being guessed. Never include tokens, passwords or `.env` contents. With a character, add a Role section: who they are, their job, what they may and may not do (from the table). Sections: Goal, Context (decisions already made and why), Related files, Don't (always: no push, tag or release unless the user approved it, no destructive commands, no closing panes it did not create, no running `/gandalf` and no renaming agents), Done when (checkable), Report.
+Only from what you actually know from this conversation and the repo; check paths before naming them. Unknowns go under "Open questions" instead of being guessed. Never include tokens, passwords or `.env` contents. With a character, add a Role section: who they are, their job, what they may and may not do (from the table). For `faramir` also name the mode (explore or research) and tell him to use the `faramir-research` skill. Sections: Goal, Context (decisions already made and why), Related files, Don't (always: no push, tag or release unless the user approved it, no destructive commands, no closing panes it did not create, no running `/gandalf` and no renaming agents), Done when (checkable), Report.
 
 ## 6. Send
 - Write the full brief to `%APPDATA%\herdr\middle-earth\handoff\<yyyymmdd-HHmm>-<slug>.md`. Its "Report" section tells the worker to write a short report in the user's language to the same path ending in `.result.md`, then stop.
