@@ -59,6 +59,8 @@ pub struct Buddy {
     agents: Option<HashMap<String, String>>,
     /// Screen rows the menu items take, from the last full draw.
     used: usize,
+    /// Columns it may take, left of the divider as last drawn.
+    width: usize,
     /// What is on screen now: (row from 1, painted text).
     rows: Vec<(usize, String)>,
 }
@@ -83,6 +85,7 @@ impl Default for Buddy {
             polled: None,
             agents: None,
             used: 0,
+            width: WIDTH,
             rows: Vec::new(),
         }
     }
@@ -90,10 +93,10 @@ impl Default for Buddy {
 
 /// Where the buddy goes: only rows the menu leaves empty, or else the blank top row. Every free row
 /// is returned, so the previous position is wiped.
-fn float(height: usize, used: usize, face: &str, said: Option<&str>, frame: usize) -> Vec<(usize, String)> {
+fn float(height: usize, used: usize, face: &str, said: Option<&str>, frame: usize, width: usize) -> Vec<(usize, String)> {
     let pad = |text: String, style: &str| {
-        let text = clip(&text, WIDTH);
-        let space = " ".repeat(WIDTH.saturating_sub(cells(&text)));
+        let text = clip(&text, width);
+        let space = " ".repeat(width.saturating_sub(cells(&text)));
         format!("{}{space}", paint(style, &text))
     };
     // The remark is the model's words.
@@ -107,19 +110,19 @@ fn float(height: usize, used: usize, face: &str, said: Option<&str>, frame: usiz
         let row = if free == 1 { height } else { 1 };
         return if height == 0 { Vec::new() } else { vec![(row, pad(text, ACCENT))] };
     }
-    let mut bubble = said.map_or_else(Vec::new, |said| wrap(said, WIDTH - 1));
+    let mut bubble = said.map_or_else(Vec::new, |said| wrap(said, width - 1));
     let room = BUBBLE.min(free - 1);
     if bubble.len() > room {
         bubble.truncate(room);
         if let Some(last) = bubble.last_mut() {
-            *last = format!("{}…", clip(last, WIDTH - 2).trim_end_matches('…'));
+            *last = format!("{}…", clip(last, width - 2).trim_end_matches('…'));
         }
     }
     let block = 1 + bubble.len();
     // It drifts sideways, and up a row when there is one to spare.
     let lift = if free > block { frame / 2 % 2 } else { 0 };
     let top = height + 1 - block - lift;
-    let mut rows: Vec<(usize, String)> = (used + 1..=height).map(|row| (row, " ".repeat(WIDTH))).collect();
+    let mut rows: Vec<(usize, String)> = (used + 1..=height).map(|row| (row, " ".repeat(width))).collect();
     let drift = [0, 1, 2, 1][frame % 4];
     rows[top - used - 1].1 = pad(format!("{}{face}", " ".repeat(drift)), ACCENT);
     for (i, line) in bubble.into_iter().enumerate() {
@@ -161,8 +164,8 @@ impl Buddy {
     }
 
     /// Puts it on screen for a full draw; `used` is how many rows the menu takes.
-    pub fn place(&mut self, height: usize, used: usize) -> &[(usize, String)] {
-        self.used = used;
+    pub fn place(&mut self, height: usize, used: usize, width: usize) -> &[(usize, String)] {
+        (self.used, self.width) = (used, width);
         self.rows = self.frame_rows(height);
         &self.rows
     }
@@ -173,7 +176,11 @@ impl Buddy {
         }
         let face = format!("{} {}", self.icon, self.name());
         let said = if self.pending.is_some() { Some(t!("buddy.thinking")) } else { self.said.as_ref().map(|(text, _)| text.as_str()) };
-        float(height, self.used, &face, said, self.frame)
+        // Beside the icons there is room for the icon only; a remark would run into the panel.
+        if self.width < WIDTH {
+            return float(height, self.used, &self.icon, None, self.frame, self.width);
+        }
+        float(height, self.used, &face, said, self.frame, self.width)
     }
 
     /// Whether a click on `row` is on the buddy. A row either side counts, as it drifts up and
@@ -359,7 +366,7 @@ mod tests {
             let step = if height > 22 { 2 } else { 1 };
             let used = 1 + ((height - 1) / step).min(11) * step;
             for frame in 0..8 {
-                let rows = float(height, used, "🐟 Sméagol", Some(said), frame);
+                let rows = float(height, used, "🐟 Sméagol", Some(said), frame, WIDTH);
                 assert!(!rows.is_empty(), "{height}");
                 for (y, row) in rows {
                     assert!((1..=height).contains(&y) && (y > used || y == 1), "{height}: row {y}");
@@ -372,11 +379,11 @@ mod tests {
     #[test]
     fn only_a_click_on_or_beside_it_counts() {
         let mut buddy = Buddy { on: true, ..Buddy::default() };
-        buddy.place(40, 23);
+        buddy.place(40, 23, WIDTH);
         assert!(buddy.hit(40) && buddy.hit(39));
         assert!(!buddy.hit(30) && !buddy.hit(23));
         // No free row: the blank top one is it, and the menu under it stays the menu's.
-        buddy.place(12, 12);
+        buddy.place(12, 12, WIDTH);
         assert!(buddy.hit(1) && !buddy.hit(2));
     }
 

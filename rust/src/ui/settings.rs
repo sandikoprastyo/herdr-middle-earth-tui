@@ -19,6 +19,8 @@ struct Pending {
     patch: Value,
     status: String,
     ok: bool,
+    /// Where the panel was, to return there.
+    scroll: usize,
 }
 
 /// The list a model is picked from, shown in place of the panel.
@@ -57,13 +59,19 @@ impl Ui {
 
     fn save_setting(&mut self, patch: Value) {
         self.store(patch);
-        self.setting.pending = None;
+        self.close_pending();
+    }
+
+    fn close_pending(&mut self) {
+        if let Some(pending) = self.setting.pending.take() {
+            self.scroll = pending.scroll;
+        }
     }
 
     /// Tests a connection first, then lets the person decide whether to keep the choice.
     fn confirm_choice(&mut self, title: &'static str, patch: Value, test: impl FnOnce() -> Result<String, Fail> + Send + 'static) {
         let id = CHECKS.fetch_add(1, Ordering::Relaxed);
-        self.setting.pending = Some(Pending { id, title, patch, status: t!("settings.checking").into(), ok: false });
+        self.setting.pending = Some(Pending { id, title, patch, status: t!("settings.checking").into(), ok: false, scroll: self.scroll });
         self.background(test, move |ui, result| {
             if let Some(check) = ui.setting.pending.as_mut().filter(|c| c.id == id) {
                 check.ok = result.is_ok();
@@ -121,6 +129,14 @@ impl Ui {
         if let Some(tracker) = Tracker::named(choice) {
             self.test_tracker(tracker, choice);
         }
+    }
+
+    /// The .env file in the editor, made first if it is not there.
+    pub(super) fn open_token(&mut self) {
+        let file = data::env_file();
+        let _ = std::fs::create_dir_all(data::dir());
+        let _ = std::fs::OpenOptions::new().append(true).create(true).open(&file);
+        self.edit(&file);
     }
 
     /// The Windows dialog for a path setting.
@@ -216,7 +232,7 @@ impl Ui {
             let patch = patch.clone();
             out.push(gap());
             out.push(button(if *ok { t!("common.save") } else { t!("settings.saveAnyway") }, if *ok { GOOD } else { WARN }, move |ui| ui.save_setting(patch.clone())));
-            out.push(button(t!("common.cancel"), DIM, |ui| ui.setting.pending = None));
+            out.push(button(t!("common.cancel"), DIM, Ui::close_pending));
             return out;
         }
         let now = config();
@@ -285,12 +301,7 @@ impl Ui {
         if now.kanban != "none" {
             section(&mut out, "Token", t!("settings.tokenHelp"));
             // Tokens are never typed into the panel, which would show them.
-            out.push(button(t!("settings.openToken"), DIM, |ui| {
-                let file = data::env_file();
-                let _ = std::fs::create_dir_all(data::dir());
-                let _ = std::fs::OpenOptions::new().append(true).create(true).open(&file);
-                ui.edit(&file);
-            }));
+            out.push(button(t!("settings.openToken"), DIM, Ui::open_token));
             out.push(gap());
         }
 

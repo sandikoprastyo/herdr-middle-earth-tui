@@ -2,7 +2,7 @@
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 use crate::data::{self, config};
-use crate::width::cells;
+use crate::width::{cells, chunks};
 use crate::herdr::text;
 use crate::sources::{self, Fail};
 use super::panels::Merging;
@@ -53,6 +53,12 @@ impl OpenDiff {
     }
 }
 
+/// "repo#12" as "#12 · draft · repo": a long name must not push the number off the line.
+fn head_of(id: &str, draft: bool) -> String {
+    let (repo, number) = id.split_at(id.rfind(['#', '!']).unwrap_or(0));
+    [number, if draft { "draft" } else { "" }, repo].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+}
+
 fn board(view: &str) -> Result<Board, Fail> {
     let item = |url: String, title: String, head: String| Entry { url, title, head };
     let sections = match view {
@@ -63,7 +69,7 @@ fn board(view: &str) -> Result<Board, Fail> {
                 let waiting = host.waiting();
                 (pulls.join().expect("pulls"), waiting)
             });
-            let pulls = pulls?.into_iter().map(|p| item(p.url, p.title, format!("{}{}", p.id, if p.draft { " · draft" } else { "" }))).collect();
+            let pulls = pulls?.into_iter().map(|p| item(p.url, p.title, head_of(&p.id, p.draft))).collect();
             let waiting = waiting?.into_iter().map(|w| item(w.url, w.title, {
                 let kind = if w.kind == "review_requested" { t!("board.reviewRequested").into() } else { w.kind.replace('_', " ") };
                 format!("{kind} · {}", w.project)
@@ -72,7 +78,7 @@ fn board(view: &str) -> Result<Board, Fail> {
         }
         "Issue" => {
             let issues = sources::forge(&config().forge)?.issues(false)?;
-            vec![(t!("board.openIssues").into(), issues.into_iter().map(|i| item(i.url, i.title, i.id)).collect())]
+            vec![(t!("board.openIssues").into(), issues.into_iter().map(|i| item(i.url, i.title, head_of(&i.id, false))).collect())]
         }
         _ => {
             let Some(source) = sources::tracker()? else {
@@ -120,6 +126,9 @@ impl Ui {
                 out.push(gap());
                 if fail.setup {
                     out.push(button(t!("board.openSettings"), ACCENT, |ui| ui.show("Setting")));
+                    if self.view() == "Kanban" {
+                        out.push(button(t!("settings.openToken"), DIM, Ui::open_token));
+                    }
                 }
                 out.push(reload);
                 return out;
@@ -134,13 +143,19 @@ impl Ui {
             }
             for entry in entries {
                 let open = |url: String| move |ui: &mut Ui| ui.report(proc::browse(&url), t!("notice.browser"));
-                out.push(link(clip(&entry.head, width), "0", open(entry.url.clone())));
-                out.push(link(clip(&format!("  {}", entry.title), width), DIM, open(entry.url.clone())));
+                out.push(link(clip(&entry.head, width), DIM, open(entry.url.clone())));
+                let room = width.saturating_sub(2);
+                let mut title = wrap(&entry.title, room);
+                if title.len() > 2 {
+                    let rest = title.split_off(1).join(" ");
+                    title.push(clip(&rest, room));
+                }
+                out.extend(title.into_iter().map(|part| link(format!("  {part}"), "0", open(entry.url.clone()))));
             }
             out.push(gap());
         }
         if loaded.sections.is_empty() {
-            out.push(line(loaded.empty.unwrap_or(t!("board.nothingAssigned")), DIM));
+            out.extend(wrapped(loaded.empty.unwrap_or(t!("board.nothingAssigned")), width, DIM));
             out.push(gap());
         }
         out.push(reload);
@@ -175,7 +190,10 @@ impl Ui {
         let Some(loaded) = &self.data.summary else { return vec![line(t!("summary.loading"), DIM)] };
         let Collected { waiting, created, tasks, work, pull } = &loaded.collected;
         let row = |text: String, style| line(clip(&format!("  {text}"), width), style);
-        let go = |text: String, target: &'static str, style| link(clip(&format!("  {text}"), width), style, move |ui| ui.show(target));
+        // What needs a look is read in full.
+        let go = |text: String, target: &'static str, style| {
+            wrap(&text, width.saturating_sub(2)).into_iter().map(move |part| link(format!("  {part}"), style, move |ui| ui.show(target)))
+        };
         let failed = |fail: &Fail| wrap(&fail.message, width.saturating_sub(2)).into_iter().map(|t| line(format!("  {t}"), BAD)).collect::<Vec<_>>();
         let count = |status: &str| loaded.workers.iter().filter(|s| *s == status).count();
         let unread = self.inbox.iter().filter(|n| n.unread && n.attachments.is_empty()).count();
@@ -188,13 +206,13 @@ impl Ui {
             Err(fail) => out.extend(failed(fail)),
             Ok(Some(todos)) => {
                 let reviews = todos.iter().filter(|t| t.kind == "review_requested").count();
-                out.push(go(t!("summary.reviews", count = reviews, pull = pull), "PR", if reviews > 0 { WARN } else { DIM }));
+                out.extend(go(t!("summary.reviews", count = reviews, pull = pull), "PR", if reviews > 0 { WARN } else { DIM }));
             }
             Ok(None) => {}
         }
-        out.push(go(t!("summary.unread", count = unread), "Inbox", if unread > 0 { WARN } else { DIM }));
+        out.extend(go(t!("summary.unread", count = unread), "Inbox", if unread > 0 { WARN } else { DIM }));
         if answered {
-            out.push(go(t!("summary.blocked", count = count("blocked")), "Worker", if count("blocked") > 0 { BAD } else { DIM }));
+            out.extend(go(t!("summary.blocked", count = count("blocked")), "Worker", if count("blocked") > 0 { BAD } else { DIM }));
         }
         out.push(gap());
 
@@ -207,10 +225,10 @@ impl Ui {
             Ok(Some(tasks)) => {
                 out.push(line(format!("TASK ({})", tasks.source), ACCENT));
                 for (status, total) in &tasks.statuses {
-                    out.push(go(format!("{total} {status}"), "Kanban", "0"));
+                    out.extend(go(format!("{total} {status}"), "Kanban", "0"));
                 }
                 let style = if tasks.due_soon > 0 { WARN } else { DIM };
-                out.push(go(t!("summary.dueSoon", count = tasks.due_soon), "Kanban", style));
+                out.extend(go(t!("summary.dueSoon", count = tasks.due_soon), "Kanban", style));
                 out.push(gap());
             }
             Ok(None) => {}
@@ -233,7 +251,7 @@ impl Ui {
         out.push(gap());
         out.push(line("WORKER", ACCENT));
         if answered {
-            out.push(go(t!("summary.workers", working = count("working"), idle = count("idle") + count("done")), "Worker", "0"));
+            out.extend(go(t!("summary.workers", working = count("working"), idle = count("idle") + count("done")), "Worker", "0"));
         }
         if !loaded.usage.is_empty() {
             out.push(row(loaded.usage.clone(), DIM));
@@ -367,7 +385,7 @@ impl Ui {
             } else {
                 DIM
             };
-            out.push(line(clip(&text.replace('\t', "  "), width), style));
+            out.extend(chunks(&text.replace('\t', "  "), width).into_iter().map(|part| line(part, style)));
         }
         out
     }
@@ -380,7 +398,14 @@ impl Ui {
             return self.merging_lines(merging, width);
         }
         let Some(repos) = &self.data.changes else { return vec![line(t!("changes.loading"), DIM)] };
-        let mut out = self.merge_lines(width);
+        // One line on top whatever the merge check finds, so no button moves when it answers;
+        // the candidates themselves are listed at the bottom.
+        let mut out = vec![match self.data.merges.as_ref().map(Vec::len) {
+            None => line(clip(t!("merge.checking"), width), DIM),
+            Some(0) => line(clip(t!("merge.none"), width), DIM),
+            Some(count) => link(clip(&format!("{} ↓", t!("merge.title", count = count)), width), ACCENT, |ui| ui.scroll = usize::MAX),
+        }];
+        out.push(gap());
         let mut clean = Vec::new();
         for repo in repos {
             if let Some(error) = &repo.error {
@@ -396,7 +421,7 @@ impl Ui {
             out.push(line(clip(&repo.name, width), ACCENT));
             out.extend(wrapped(&t!("changes.branch", branch = repo.branch), width, WARN));
             if !repo.files.is_empty() {
-                out.push(line(t!("changes.uncommitted", count = repo.files.len()), DIM));
+                out.extend(wrapped(&t!("changes.uncommitted", count = repo.files.len()), width, DIM));
             }
             for f in &repo.files {
                 let count = format!(" +{} -{}", f.added, f.removed);
@@ -405,7 +430,7 @@ impl Ui {
                 out.push(link(format!("{} {name}{count}", f.code), "0", move |ui| ui.open_diff(path.clone(), title.clone(), file.clone())));
             }
             if !repo.unpushed.is_empty() {
-                out.push(line(t!("changes.unpushed"), DIM));
+                out.extend(wrapped(t!("changes.unpushed"), width, DIM));
                 for b in &repo.unpushed {
                     out.extend(wrapped(&format!("  {}: {}", b.branch, b.commits), width, if b.branch == repo.branch { WARN } else { DIM }));
                 }
@@ -427,6 +452,11 @@ impl Ui {
             out.push(gap());
         }
         out.push(button(t!("common.reload"), DIM, Ui::reload));
+        let merges = self.merge_lines(width);
+        if !merges.is_empty() {
+            out.push(gap());
+            out.extend(merges);
+        }
         out
     }
 }
@@ -442,6 +472,14 @@ mod tests {
         ui.data.summary = Some(Summary { collected, workers: Vec::new(), usage: "usage-line".into(), error: Some("herdr-down".into()) });
         let shown: Vec<String> = ui.summary_lines(40).into_iter().map(|l| l.text).collect();
         assert!(shown[0] == "herdr-down" && shown.iter().any(|l| l.contains("usage-line")) && shown.iter().any(|l| l.contains(t!("common.reload"))), "{shown:?}");
+    }
+
+    #[test]
+    fn a_long_repo_name_leaves_the_number_and_draft_in_front() {
+        assert_eq!(head_of("aplikasi-pembayaran#1204", true), "#1204 · draft · aplikasi-pembayaran");
+        assert_eq!(head_of("web!7", false), "!7 · web");
+        assert_eq!(head_of("#7", false), "#7");
+        assert_eq!(head_of("ABC", false), "ABC");
     }
 
     #[test]

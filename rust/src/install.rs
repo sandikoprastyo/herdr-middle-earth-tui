@@ -278,7 +278,7 @@ fn yes(answer: &str) -> bool {
 }
 
 fn say(text: impl std::fmt::Display) {
-    println!("{text}");
+    wizard::say(text);
 }
 
 fn at(path: &Path) -> impl Fn(std::io::Error) -> String {

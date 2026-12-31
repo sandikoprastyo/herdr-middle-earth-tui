@@ -150,6 +150,21 @@ fn room() -> usize {
     console::size().map_or(80, |s| s.0).saturating_sub(1)
 }
 
+/// Prints wrapped by words to the console; to a pipe or a file, as it is.
+pub fn say(text: impl std::fmt::Display) {
+    say_in("", &text.to_string());
+}
+
+fn say_in(style: &str, text: &str) {
+    let lines = match console::size() {
+        Some(_) => wrap(text, room()),
+        None => vec![text.to_string()],
+    };
+    for line in lines {
+        println!("{}", if style.is_empty() { line } else { paint(style, &line) });
+    }
+}
+
 pub fn banner() {
     console::colors();
     let room = room();
@@ -163,8 +178,9 @@ pub fn banner() {
         (MOSS, r"  /___/___/_/____\_\__\______\_/__\_/____\_\__\"),
     ];
     println!();
-    // A drawing cut in half says nothing.
-    if art.iter().all(|(_, line)| cells(line) <= room) {
+    // A drawing cut in half says nothing; in a short window it pushes what matters off the top.
+    let tall = console::size().is_none_or(|s| s.1 >= 28);
+    if tall && art.iter().all(|(_, line)| cells(line) <= room) {
         for (style, line) in art {
             println!("{}", paint(style, line));
         }
@@ -204,9 +220,12 @@ fn select(above: Option<&dyn Fn()>, title: &str, rows: &[(&str, String)], chosen
     }
     let mut warn = false;
     let mut drawn = 0;
+    // As wide as the longest name, so a hint keeps what room there is.
+    let pad = rows.iter().map(|(label, _)| cells(label)).max().unwrap_or(0);
     console::with_raw(|| {
         loop {
             let width = room();
+            let size = console::size();
             if let Some(above) = above {
                 print!("\x1b[2J\x1b[H");
                 above();
@@ -214,6 +233,7 @@ fn select(above: Option<&dyn Fn()>, title: &str, rows: &[(&str, String)], chosen
             } else if drawn > 0 {
                 print!("\x1b[{drawn}F\x1b[J");
             }
+            let mut printed = 0;
             for (i, (label, hint)) in rows.iter().enumerate() {
                 let here = i == menu.cursor;
                 let mark = match (many, menu.ticked[i], here) {
@@ -222,16 +242,32 @@ fn select(above: Option<&dyn Fn()>, title: &str, rows: &[(&str, String)], chosen
                     (false, _, true) => "(o)",
                     (false, _, false) => "( )",
                 };
-                let start = format!("  {} {mark} {label:<18}", if here { "›" } else { " " });
+                let start = format!("  {} {mark} {label:<pad$}", if here { "›" } else { " " });
                 let style = if here { format!("1;{EMBER}") } else if menu.ticked[i] { MOSS.into() } else { SAND.into() };
-                println!("{}", cut(&format!("{} {}", paint(&style, &start), paint(DIM, hint)), width));
+                // A hint that does not fit beside its name goes under it.
+                if cells(&start) + 2 + cells(hint) <= width {
+                    println!("{}", cut(&format!("{}  {}", paint(&style, &start), paint(DIM, hint)), width));
+                    printed += 1;
+                } else {
+                    println!("{}", cut(&paint(&style, &start), width));
+                    let under = wrap(hint, width.saturating_sub(8));
+                    for part in &under {
+                        println!("{}", cut(&format!("        {}", paint(DIM, part)), width));
+                    }
+                    printed += 1 + under.len();
+                }
             }
-            drawn = rows.len();
+            drawn = printed;
             if warn {
                 println!("{}", cut(&paint(EMBER, &format!("  {}", t!("wizard.needOne"))), width));
                 drawn += 1;
             }
             let _ = std::io::stdout().flush();
+            // A resized window is drawn again without waiting for a key.
+            while console::size() == size && !console::ready(Duration::from_millis(200)) {}
+            if console::size() != size {
+                continue;
+            }
             let Some(input) = console::read() else { return Picked::Cancel };
             for key in console::keys(&input) {
                 match menu.key(key) {
@@ -407,7 +443,8 @@ fn refresh_path() {
 
 /// Runs one vendor's install command on this console; true when the program is there afterwards.
 fn install_program(program: &Program, yes: bool) -> bool {
-    println!("\n{}", paint(GOLD, &format!("  » {} — {}", program.label, program.command)));
+    println!();
+    say_in(GOLD, &format!("  » {} — {}", program.label, program.command));
     let mut command = program.command.to_string();
     // Without anyone to answer them, winget's agreements would stop it.
     if yes && command.starts_with("winget") {
@@ -422,9 +459,9 @@ fn install_program(program: &Program, yes: bool) -> bool {
     // What counts is whether it can be started, not the exit code.
     let there = found(program.name);
     if there {
-        println!("{}", paint(MOSS, &format!("  {}", t!("wizard.installed", program = program.name))));
+        say_in(MOSS, &format!("  {}", t!("wizard.installed", program = program.name)));
     } else {
-        println!("{}", paint(EMBER, &format!("  {}", t!("install.toolFailed", program = program.name, command = program.command))));
+        say_in(EMBER, &format!("  {}", t!("install.toolFailed", program = program.name, command = program.command)));
     }
     there
 }
@@ -486,9 +523,10 @@ pub fn front_door() -> Door {
 /// Prints, and puts on the clipboard, what to tell an agent CLI so it does the install.
 pub fn hand_over(exe: &Path) {
     let prompt = t!("wizard.prompt", exe = exe.display());
-    println!("{}\n", paint(SAND, &prompt));
+    say_in(SAND, &prompt);
+    println!();
     if proc::copy(&prompt).is_ok() {
-        println!("{}", paint(MOSS, t!("wizard.copied")));
+        say_in(MOSS, t!("wizard.copied"));
     }
 }
 
@@ -496,7 +534,7 @@ pub fn hand_over(exe: &Path) {
 pub fn next_steps(wanted: &Wanted) {
     let logins: Vec<_> = wanted.agents.iter().copied().chain(wanted.forge).filter(|p| found(p.name)).map(|p| p.login).collect();
     if !logins.is_empty() {
-        println!("{}", t!("wizard.signIn", commands = logins.join(", ")));
+        say(t!("wizard.signIn", commands = logins.join(", ")));
     }
     let token = match wanted.kanban {
         Some("jira") => t!("wizard.jiraToken"),
@@ -504,7 +542,7 @@ pub fn next_steps(wanted: &Wanted) {
         Some("trello") => t!("wizard.trelloToken"),
         _ => return,
     };
-    println!("{token}\n  {}", data::env_file().display());
+    say(format!("{token}\n  {}", data::env_file().display()));
 }
 
 #[cfg(test)]

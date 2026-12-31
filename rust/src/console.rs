@@ -30,8 +30,26 @@ struct BufferInfo {
     maximum: Coord,
 }
 
+/// `INPUT_RECORD` as a key event lays it out; other kinds share the size.
+#[repr(C)]
+#[derive(Default)]
+struct InputRecord {
+    kind: u16,
+    down: i32,
+    repeat: u16,
+    key: u16,
+    scan: u16,
+    character: u16,
+    state: u32,
+}
+
+const KEY_EVENT: u16 = 1;
+
 #[link(name = "kernel32")]
 unsafe extern "system" {
+    fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
+    fn PeekConsoleInputW(handle: Handle, records: *mut InputRecord, len: u32, read: *mut u32) -> i32;
+    fn ReadConsoleInputW(handle: Handle, records: *mut InputRecord, len: u32, read: *mut u32) -> i32;
     fn GetStdHandle(id: u32) -> Handle;
     fn SetHandleInformation(handle: Handle, mask: u32, flags: u32) -> i32;
     fn GetConsoleMode(handle: Handle, mode: *mut u32) -> i32;
@@ -152,11 +170,33 @@ pub fn keys(mut chunk: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// Parts `units` from the half of a surrogate pair at their end, which waits for the next read.
+/// Parts `units`
+ from the half of a surrogate pair at their end, which waits for the next read.
 fn whole(units: &[u16]) -> (&[u16], u16) {
     match units {
         [rest @ .., high @ 0xd800..=0xdbff] => (rest, *high),
+        
         _ => (units, 0),
+    }
+}
+/// Whether `read` has something to take, waiting up to `timeout` for it. Key releases, focus and
+/// mouse records are dropped: `read` would sit on them.
+pub fn ready(timeout: std::time::Duration) -> bool {
+    unsafe {
+        let input = GetStdHandle(STDIN);
+        if WaitForSingleObject(input, timeout.as_millis() as u32) != 0 {
+            return false;
+        }
+        let (mut record, mut count) = (InputRecord::default(), 0);
+        // Not a console: let `read` find out.
+        if PeekConsoleInputW(input, &mut record, 1, &mut count) == 0 {
+            return true;
+        }
+        if count == 1 && record.kind == KEY_EVENT && record.down != 0 && record.character != 0 {
+            return true;
+        }
+        ReadConsoleInputW(input, &mut record, 1, &mut count);
+        false
     }
 }
 

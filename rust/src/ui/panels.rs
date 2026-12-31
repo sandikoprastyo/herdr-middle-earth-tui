@@ -56,12 +56,47 @@ fn ready(worker: &worker::Worker) -> bool {
     worker.status == "idle" || worker.status == "done"
 }
 
-/// The first words of an answer, without its markdown marks.
+/// The first words of an answer, without its markdown marks; a heading only when it is all there is.
 fn first_words(report: &str) -> Option<String> {
+    let said = |l: &str| !l.trim_start().starts_with('#') && !l.trim_start().starts_with("```");
     report
         .lines()
-        .map(|l| l.trim_start_matches(|c: char| c.is_whitespace() || "#>*|-".contains(c)).replace(['*', '`'], ""))
+        .filter(|l| said(l))
+        .chain(report.lines())
+        .map(|l| l.trim_start_matches(|c: char| c.is_whitespace() || "#>*|-`".contains(c)).replace(['*', '`'], ""))
         .find(|l| !l.trim().is_empty())
+}
+
+/// An agent's answer without the markdown marks the panel cannot draw; fenced code stays as is.
+pub(super) fn plain(markdown: &str) -> String {
+    let mut code = false;
+    let mut out = Vec::new();
+    for line in markdown.lines() {
+        let bare = line.trim_start();
+        if bare.starts_with("```") {
+            code = !code;
+            continue;
+        }
+        if code {
+            out.push(line.to_string());
+            continue;
+        }
+        let heading = bare.trim_start_matches('#');
+        let line = if bare.starts_with('|') {
+            // The rule under a table's head says nothing without the columns.
+            if bare.chars().all(|c| "|-: ".contains(c)) {
+                continue;
+            }
+            bare.trim_matches(['|', ' ']).split('|').map(str::trim).collect::<Vec<_>>().join(" · ")
+        } else if heading.len() < bare.len() && heading.starts_with(' ') {
+            heading.trim_start().to_string()
+        } else {
+            line.to_string()
+        };
+        // Every other piece is inline code, where stars are meant.
+        out.push(line.split('`').enumerate().map(|(i, part)| if i % 2 == 0 { part.replace("**", "") } else { part.to_string() }).collect());
+    }
+    out.join("\n")
 }
 
 /// Focus moves to the worker, so this panel folds behind it.
@@ -196,8 +231,8 @@ impl Ui {
             let mut out = vec![back, gap(), line(clip(&w.name, width), ACCENT)];
             out.extend(wrapped(&w.card.task, width, "1"));
             out.extend([line(clip(&w.card.time, width), DIM), gap()]);
-            let report = if w.card.report.is_empty() { t!("result.none") } else { &w.card.report };
-            out.extend(wrapped(report, width, "0"));
+            let report = if w.card.report.is_empty() { t!("result.none").to_string() } else { plain(&w.card.report) };
+            out.extend(wrapped(&report, width, "0"));
             out.extend([gap(), button(t!("result.open"), ACCENT, jump(w.pane.clone()))]);
             return out;
         }
@@ -285,7 +320,7 @@ impl Ui {
             out.push(line(t!("wiki.yourAgents"), ACCENT));
             for (label, hero) in present {
                 let rare = hero.rare.as_ref().is_some_and(|r| label.ends_with(r.as_str()));
-                out.push(wiki_link(hero, clip(label, width), rare, "1"));
+                out.push(wiki_link(hero, clip(&format!("{} {label}", data::icon(hero, rare, pixels)), width), rare, "1"));
             }
             out.push(gap());
         }
@@ -329,7 +364,11 @@ impl Ui {
         let narrow = width.saturating_sub(4);
         let (label, color) = if state.on { ("■ Stop", WARN) } else { (t!("music.play"), GOOD) };
         let mut out = vec![set(label.into(), color, json!({ "on": !state.on })), gap(), line(t!("music.songs"), ACCENT)];
-        for (file, name) in music::tracks() {
+        let tracks = music::tracks();
+        if tracks.is_empty() {
+            out.extend(wrapped(t!("music.none"), width, DIM));
+        }
+        for (file, name) in tracks {
             let picked = file == state.track;
             let label = clip(&format!("{} {name}", if picked { "●" } else { "○" }), narrow);
             out.push(set(label, if picked { GOOD } else { DIM }, json!({ "on": true, "track": file })));
@@ -380,6 +419,14 @@ fn listed_heroes() -> (Vec<&'static data::Entry>, Vec<&'static data::Entry>) {
 #[cfg(test)]
 mod order_tests {
     use super::*;
+
+    #[test]
+    fn markdown_marks_go_and_code_stays() {
+        let report = "## Selesai\n\n**tapi** `a/**/b`\n| a | b |\n|---|---|\n```rust\n    let x = **y;\n```";
+        assert_eq!(plain(report), "Selesai\n\ntapi a/**/b\na · b\n    let x = **y;");
+        assert_eq!(first_words(report).as_deref(), Some("tapi a//b"));
+        assert_eq!(first_words("## Selesai").as_deref(), Some("Selesai"));
+    }
 
     #[test]
     fn the_wiki_lists_skilled_characters_first_with_gandalf_leading() {

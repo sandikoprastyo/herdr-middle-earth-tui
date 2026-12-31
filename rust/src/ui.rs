@@ -8,7 +8,7 @@ mod settings;
 
 use crate::herdr::{self, layout_of, list, text};
 use crate::text::{self, index};
-use crate::width::{cut as clip, unpainted, wrap};
+use crate::width::{cells, cut as clip, unpainted, wrap};
 use crate::{console, data, music, notes, proc};
 use serde_json::json;
 use std::collections::{HashMap, VecDeque};
@@ -26,6 +26,9 @@ const ITEMS: [(&str, &str, usize); 11] = [
     ("♪", "Musik", index("menu.music")), ("⚙", "Setting", index("menu.setting")),
 ];
 const FOLDED: usize = 16;
+/// The menu folded to its icons, when the whole menu would leave the panel under `ROOMY` columns.
+const ICONS: usize = 5;
+const ROOMY: usize = 28;
 const OPEN_SHARE: f64 = 0.45;
 const ACCENT: &str = "1;38;2;224;102;46";
 const DIM: &str = "38;2;160;142;118";
@@ -63,6 +66,10 @@ fn gap() -> Line {
 
 fn wrapped(text: &str, width: usize, style: &'static str) -> impl Iterator<Item = Line> {
     wrap(text, width).into_iter().map(move |t| line(t, style))
+}
+
+fn is_wide_button(line: &Line, width: usize) -> bool {
+    line.act.is_some() && line.text.starts_with("[ ") && cells(&line.text) > width
 }
 
 enum Event {
@@ -218,6 +225,8 @@ struct Ui {
     menu_top: usize,
     rows: HashMap<usize, Act>,
     size: (usize, usize),
+    /// The column of the divider as last drawn: `FOLDED`, or `ICONS` in a narrow pane.
+    rail: usize,
     input: Option<Input>,
     /// The pasted text still arriving.
     paste: Option<String>,
@@ -254,6 +263,7 @@ impl Ui {
             menu_top: 0,
             rows: HashMap::new(),
             size: (FOLDED, 24),
+            rail: FOLDED,
             input: None,
             paste: None,
             moved: false,
@@ -401,10 +411,25 @@ impl Ui {
             Some((text, style)) => wrapped(text, width, style).collect(),
             None => vec![gap()],
         };
+        // A button's label is read in full: a narrow panel gets it on more lines, each clickable.
+        if body.iter().any(|l| is_wide_button(l, width)) {
+            body = body
+                .into_iter()
+                .flat_map(|l| {
+                    if !is_wide_button(&l, width) {
+                        return vec![l];
+                    }
+                    wrap(&l.text, width).into_iter().map(|text| Line { text, ..l.clone() }).collect()
+                })
+                .collect();
+        }
         let title = if self.buddy.chat { "BUDDY" } else { self.active.map_or("", |i| text::at(ITEMS[i].2)) };
-        out.extend([line(title, ACCENT), gap()]);
-        let visible = height.saturating_sub(out.len());
+        let visible = height.saturating_sub(out.len() + 2);
         self.scroll = self.scroll.min(body.len().saturating_sub(visible));
+        // Says there is more than fits, and which way.
+        let above = if self.scroll > 0 { " ▲" } else { "" };
+        let below = if self.scroll + visible < body.len() { " ▼" } else { "" };
+        out.extend([line(format!("{title}{above}{below}"), ACCENT), gap()]);
         out.extend(body.into_iter().skip(self.scroll).take(visible));
         out
     }
@@ -423,10 +448,14 @@ impl Ui {
             self.buddy.chat = false;
             self.fit();
         }
+        // A pane that cannot widen any further still shows its panel, beside the icons.
+        let shown_side = self.widened() && width >= FOLDED && (width > FOLDED + 10 || !self.opening());
+        self.rail = if shown_side && width < FOLDED + 2 + ROOMY { ICONS } else { FOLDED };
+        let rail = self.rail;
         // Built first: reading a note marks it read, which the badges must reflect.
-        let side = (self.widened() && width > FOLDED + 10).then(|| self.panel(width - FOLDED - 2, height));
+        let side = shown_side.then(|| self.panel(width - rail - 2, height));
         let unread = |files: bool| self.inbox.iter().filter(|n| n.unread && n.attachments.is_empty() != files).count();
-        let mut menu = vec![if self.opening() { paint(WARN, &format!("  {}", t!("menu.opening"))) } else { String::new() }];
+        let mut menu = vec![if self.opening() { paint(WARN, &clip(&format!("  {}", t!("menu.opening")), rail - 1)) } else { String::new() }];
         self.step = if height > ITEMS.len() * 2 { 2 } else { 1 };
         let shown = self.menu_shown();
         self.menu_top = self.menu_top.min(ITEMS.len() - shown);
@@ -436,19 +465,32 @@ impl Ui {
                 "Files" => unread(true),
                 _ => 0,
             };
-            let badge = if count > 0 { format!(" •{count}") } else { String::new() };
-            let label = format!("  {icon}  {}{badge}", text::at(*label));
-            menu.push(if Some(i) == self.active {
-                paint(&format!("{ACCENT};48;2;46;28;19"), &format!("{label:<w$}", w = FOLDED - 2))
+            let label = if rail == ICONS {
+                format!(" {icon}{}", if count > 0 { "•" } else { "" })
             } else {
-                paint(DIM, &label)
+                let badge = if count > 0 { format!(" •{count}") } else { String::new() };
+                format!("  {icon}  {}{badge}", text::at(*label))
+            };
+            // On the first and last item shown: more of the menu is a wheel turn away.
+            let more = if i == self.menu_top && i > 0 {
+                "▲"
+            } else if i + 1 == self.menu_top + shown && i + 1 < ITEMS.len() {
+                "▼"
+            } else {
+                ""
+            };
+            let pad = " ".repeat((rail - 2).saturating_sub(cells(&label)));
+            menu.push(if Some(i) == self.active {
+                format!("{}{}", paint(&format!("{ACCENT};48;2;46;28;19"), &format!("{label}{pad}")), paint(DIM, more))
+            } else {
+                paint(DIM, &format!("{label}{pad}{more}"))
             });
             if self.step == 2 {
                 menu.push(String::new());
             }
         }
         self.rows.clear();
-        let floating = self.buddy.place(height, menu.len());
+        let floating = self.buddy.place(height, menu.len(), rail - 1);
         let mut out = String::new();
         for y in 0..height {
             // Nothing is written past the pane's edge: a long last line would scroll the screen and
@@ -463,8 +505,8 @@ impl Ui {
             let body = entry
                 .filter(|e| !e.text.is_empty())
                 // A file name, title or diff line may carry escapes of its own.
-                .map_or(String::new(), |e| paint(if e.style.is_empty() { "0" } else { e.style }, &clip(&unpainted(&e.text), width - FOLDED - 2)));
-            out += &format!("\x1b[{};{FOLDED}H{} {body}", y + 1, paint(DIM, "│"));
+                .map_or(String::new(), |e| paint(if e.style.is_empty() { "0" } else { e.style }, &clip(&unpainted(&e.text), width - rail - 2)));
+            out += &format!("\x1b[{};{rail}H{} {body}", y + 1, paint(DIM, "│"));
         }
         console::write(&out);
     }
@@ -479,7 +521,7 @@ impl Ui {
     fn click(&mut self, x: usize, y: usize) {
         // The next click ends the last one's notice.
         let before = self.notice.take();
-        if x > FOLDED {
+        if x > self.rail {
             self.moved = false;
             if let Some(act) = self.rows.get(&y).cloned() {
                 act(self);
@@ -490,12 +532,12 @@ impl Ui {
             }
             return;
         }
-        if x < FOLDED && self.buddy.hit(y) {
+        if x < self.rail && self.buddy.hit(y) {
             // As with the menu items: a second click before the chat shows does not close it.
             if !self.buddy.chat || !self.opening() {
                 self.toggle_chat();
             }
-        } else if x != FOLDED && y >= 2 && (y - 2) % self.step == 0 && (y - 2) / self.step < self.menu_shown() {
+        } else if x != self.rail && y >= 2 && (y - 2) % self.step == 0 && (y - 2) / self.step < self.menu_shown() {
             let item = (y - 2) / self.step + self.menu_top;
             // A second click before the panel shows means "open", not "close it again".
             if self.active != Some(item) || !self.opening() {
@@ -573,7 +615,7 @@ impl Ui {
             match button {
                 64 | 65 => {
                     // Over a menu that does not fit, the wheel moves the menu.
-                    if x < FOLDED && self.menu_shown() < ITEMS.len() {
+                    if x < self.rail && self.menu_shown() < ITEMS.len() {
                         self.menu_top = if button == 64 { self.menu_top.saturating_sub(1) } else { self.menu_top + 1 };
                     } else {
                         self.scroll = if button == 64 { self.scroll.saturating_sub(3) } else { self.scroll.saturating_add(3) };
@@ -743,6 +785,37 @@ mod tests {
         ui.active = Some(3);
         ui.reset_view();
         assert!(ui.menu_top <= 3);
+    }
+
+    #[test]
+    fn a_narrow_pane_folds_the_menu_to_icons_and_keeps_every_label() {
+        let mut ui = Ui::new(channel().0, channel().0);
+        for (width, rail) in [(18, 5), (27, 5), (36, 5), (54, 16)] {
+            ui.size = (width, 30);
+            ui.active = Some(0);
+            ui.draw();
+            assert_eq!(ui.rail, rail, "{width}");
+            assert!(!ui.rows.is_empty(), "{width}");
+        }
+        ui.active = None;
+        ui.draw();
+        assert_eq!(ui.rail, 16);
+        ui.active = Some(0);
+        let lines = ui.panel(12, 40);
+        let buttons: Vec<_> = lines.iter().filter(|l| l.act.is_some()).map(|l| l.text.as_str()).collect();
+        assert!(buttons.len() > 2 && buttons.iter().all(|t| super::cells(t) <= 12), "{buttons:?}");
+    }
+
+    #[test]
+    fn a_cut_off_panel_says_which_way_there_is_more() {
+        let mut ui = Ui::new(channel().0, channel().0);
+        ui.active = Some(10);
+        let title = |ui: &mut Ui| ui.panel(36, 8)[1].text.clone();
+        assert!(title(&mut ui).ends_with(" ▼"));
+        ui.scroll = 3;
+        assert!(title(&mut ui).ends_with(" ▲ ▼"));
+        ui.scroll = usize::MAX;
+        assert!(title(&mut ui).ends_with(" ▲"));
     }
 
     #[test]

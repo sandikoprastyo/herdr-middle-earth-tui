@@ -45,7 +45,11 @@ impl Ui {
                 out.push(button(t!("vpn.yes"), ACCENT, Ui::connect_vpn));
                 out.push(button(t!("common.cancel"), DIM, |ui| ui.vpn = None));
             }
-            None => out.push(button(t!("vpn.connect"), ACCENT, |ui| ui.vpn = Some(Vpn::Confirm))),
+            // It is the last thing in the panel, so the question and both answers come into view.
+            None => out.push(button(t!("vpn.connect"), ACCENT, |ui| {
+                ui.vpn = Some(Vpn::Confirm);
+                ui.scroll = usize::MAX;
+            })),
         }
         out
     }
@@ -184,7 +188,8 @@ impl Ui {
             wants_vpn = gandalf && turn.text.contains(VPN_MARK);
             let name = if gandalf { format!("{} Gandalf", data::icon(&data::heroes()[0], false, data::pixel_icons())) } else { t!("note.you").into() };
             out.push(line(name, if gandalf { ACCENT } else { GOOD }));
-            out.extend(wrapped(&without_mark(&turn.text), width, "0"));
+            let said = without_mark(&turn.text);
+            out.extend(wrapped(&if gandalf { panels::plain(&said) } else { said }, width, "0"));
             out.push(gap());
         }
         if note.pending {

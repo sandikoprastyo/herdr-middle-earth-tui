@@ -7,6 +7,8 @@ pub fn unpainted(text: &str) -> Cow<'_, str> {
     if text.contains('\x1b') { Cow::Owned(text.replace('\x1b', "␛")) } else { Cow::Borrowed(text) }
 }
 
+use std::borrow::Cow;
+
 /// Columns for one character. Where terminals differ it counts high: a line cut early is better
 /// than one that runs past the edge.
 fn columns(c: char) -> usize {
@@ -49,6 +51,28 @@ pub fn cells(text: &str) -> usize {
     total
 }
 
+/// The first thing `text` shows as one, and its columns: a character with the marks and joined
+/// emoji after it. A line is never cut inside one.
+fn cluster(text: &str) -> (&str, usize) {
+    let mut chars = text.char_indices();
+    let Some((_, first)) = chars.next() else { return ("", 0) };
+    let (mut end, mut total, mut joined) = (first.len_utf8(), columns(first), false);
+    for (at, c) in chars {
+        let sticks = !c.is_control() && (joined || columns(c) == 0 || matches!(c, '\u{fe0f}' | '\u{1f3fb}'..='\u{1f3ff}'));
+        if !sticks {
+            break;
+        }
+        joined = c == '\u{200d}';
+        end = at + c.len_utf8();
+        total += columns(c);
+    }
+    (&text[..end], total)
+}
+
+fn printable(part: &str) -> impl Iterator<Item = char> {
+    part.chars().map(|c| if c.is_control() { ' ' } else { c })
+}
+
 /// `text` on one line of at most `width` columns, ending in "…" when something was left out.
 /// Colour sequences are kept; every other control character becomes a space.
 pub fn cut(text: &str, width: usize) -> String {
@@ -56,19 +80,20 @@ pub fn cut(text: &str, width: usize) -> String {
     let limit = if long { width.saturating_sub(1) } else { width };
     let (mut rest, mut used, mut painted) = (text, 0, false);
     let mut out = String::with_capacity(text.len());
-    while let Some(c) = rest.chars().next() {
+    while !rest.is_empty() {
         if let Some(length) = colour(rest) {
             out.push_str(&rest[..length]);
             rest = &rest[length..];
             painted = true;
             continue;
         }
-        used += columns(c);
+        let (part, size) = cluster(rest);
+        used += size;
         if used > limit {
             break;
         }
-        out.push(if c.is_control() { ' ' } else { c });
-        rest = &rest[c.len_utf8()..];
+        out.extend(printable(part));
+        rest = &rest[part.len()..];
     }
     if long && width > 0 {
         out.push('…');
@@ -90,18 +115,45 @@ pub fn tail(text: &str, width: usize) -> String {
         used <= width
     });
     let from = from.last().map_or(text.len(), |(at, _)| at);
+    let mut start = 0;
+    while start < from {
+        start += cluster(&text[start..]).0.len();
+    }
+    let from = start;
     format!("…{}", cut(&text[from..], width.saturating_sub(1)))
 }
 
-/// Word wrap of plain text by columns; a word longer than a line is split.
+/// Cut wherever the edge falls, for diffs: every space counts there.
+pub fn chunks(text: &str, width: usize) -> Vec<String> {
+    let (mut out, mut current, mut used) = (Vec::new(), String::new(), 0);
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (part, size) = cluster(rest);
+        if used + size > width.max(1) && !current.is_empty() {
+            out.push(std::mem::take(&mut current));
+            used = 0;
+        }
+        current.extend(printable(part));
+        used += size;
+        rest = &rest[part.len()..];
+    }
+    out.push(current);
+    out
+}
+
+/// Word wrap of plain text by columns. A line keeps its indent, up to half the width; a word
+/// longer than a line is split, a path after one of its separators where it can be.
 pub fn wrap(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut out = Vec::new();
     for raw in text.split('\n') {
-        let (mut current, mut used) = (String::new(), 0);
-        for word in raw.split(' ') {
+        let raw = if raw.contains('\t') { Cow::Owned(raw.replace('\t', "    ")) } else { Cow::Borrowed(raw) };
+        let body = raw.trim_start_matches(' ');
+        let mut used = (raw.len() - body.len()).min(width / 2);
+        let mut current = " ".repeat(used);
+        for (i, word) in body.split(' ').enumerate() {
             let wanted: usize = word.chars().map(columns).sum();
-            if !current.is_empty() {
+            if i > 0 && !current.is_empty() {
                 if used + 1 + wanted > width {
                     out.push(std::mem::take(&mut current));
                     used = 0;
@@ -110,13 +162,28 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
                     used += 1;
                 }
             }
-            for c in word.chars().map(|c| if c.is_control() { ' ' } else { c }) {
-                if used + columns(c) > width && !current.is_empty() {
+            for piece in word.split_inclusive(['\\', '/']) {
+                let size: usize = piece.chars().map(columns).sum();
+                if wanted > width && size <= width && used + size > width && !current.trim().is_empty() {
                     out.push(std::mem::take(&mut current));
                     used = 0;
                 }
-                current.push(c);
-                used += columns(c);
+                let mut rest = piece;
+                while !rest.is_empty() {
+                    let (part, size) = cluster(rest);
+                    if used + size > width && !current.is_empty() {
+                        // An indent alone is no line of its own.
+                        if current.trim().is_empty() {
+                            current.clear();
+                        } else {
+                            out.push(std::mem::take(&mut current));
+                        }
+                        used = 0;
+                    }
+                    current.extend(printable(part));
+                    used += size;
+                    rest = &rest[part.len()..];
+                }
             }
         }
         out.push(current);
@@ -165,5 +232,16 @@ mod tests {
         assert_eq!(wrap("satu dua tiga", 8), ["satu dua", "tiga"]);
         assert_eq!(wrap("abcdefghij", 4), ["abcd", "efgh", "ij"]);
         assert_eq!(wrap("テストの名前", 5), ["テス", "トの", "名前"]);
+    }
+
+    #[test]
+    fn keeps_indents_paths_and_joined_emoji_readable() {
+        assert_eq!(wrap("fn a() {\n    let x = 1;\n\tb\n}", 30), ["fn a() {", "    let x = 1;", "    b", "}"]);
+        assert_eq!(wrap("        abcdefgh", 8), ["    abcd", "efgh"]);
+        assert_eq!(wrap(r"di C:\Users\btn\AppData\Roaming", 14), ["di", r"C:\Users\btn\", r"AppData\", "Roaming"]);
+        let family = "👨\u{200d}👩\u{200d}👧";
+        assert_eq!(cut(&format!("ab{family}cd"), 6), "ab…");
+        assert_eq!(wrap(&format!("abc{family}"), 7), ["abc", family]);
+        assert_eq!(chunks("+  a  bc", 4), ["+  a", "  bc"]);
     }
 }
