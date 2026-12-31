@@ -1,0 +1,398 @@
+//! The buddy, Gollum or Sméagol: floats in the menu column below the items, remarks on things from
+//! built-in lines, and chats in the panel. Only the chat calls a model, through the brain, which
+//! can't edit or run anything.
+use super::*;
+use crate::brain::Brain;
+use crate::data::{self, Config};
+use crate::text::{at, fill};
+use crate::time;
+use crate::width::cells;
+use serde_json::{Value, json};
+
+/// The config values, and the names people see; Sméagol first, as the default.
+const MODES: [(&str, &str); 2] = [("smeagol", "Sméagol"), ("gollum", "Gollum")];
+/// Columns left of the divider.
+const WIDTH: usize = FOLDED - 1;
+const BUBBLE: usize = 5;
+const STEP: Duration = Duration::from_millis(800);
+const FIRST: Duration = Duration::from_secs(4);
+const EVERY: Duration = Duration::from_secs(90);
+const SHOWN: Duration = Duration::from_secs(15);
+const POLL: Duration = Duration::from_secs(10);
+/// Turns the model is shown; older ones stay on screen only.
+const REMEMBERED: usize = 20;
+
+const SYSTEM: [usize; 2] = [index("buddy.system.smeagol"), index("buddy.system.gollum")];
+const IDLE: [[usize; 5]; 2] = [
+    [index("buddy.idle.smeagol.1"), index("buddy.idle.smeagol.2"), index("buddy.idle.smeagol.3"), index("buddy.idle.smeagol.4"), index("buddy.idle.smeagol.5")],
+    [index("buddy.idle.gollum.1"), index("buddy.idle.gollum.2"), index("buddy.idle.gollum.3"), index("buddy.idle.gollum.4"), index("buddy.idle.gollum.5")],
+];
+const LATE: [usize; 2] = [index("buddy.late.smeagol"), index("buddy.late.gollum")];
+const BLOCKED: [usize; 2] = [index("buddy.blocked.smeagol"), index("buddy.blocked.gollum")];
+const DONE: [usize; 2] = [index("buddy.done.smeagol"), index("buddy.done.gollum")];
+
+struct Turn {
+    /// `None` is the person, else the mode that answered.
+    who: Option<usize>,
+    text: String,
+}
+
+pub struct Buddy {
+    pub on: bool,
+    mode: usize,
+    icon: String,
+    /// The chat is what the panel shows.
+    pub chat: bool,
+    history: Vec<Turn>,
+    /// The conversation an answer is awaited for; clearing the chat starts the next one.
+    pending: Option<usize>,
+    conversation: usize,
+    failed: Option<String>,
+    /// The remark in the bubble, and until when.
+    said: Option<(String, Instant)>,
+    next: Instant,
+    remarks: usize,
+    frame: usize,
+    stepped: Instant,
+    polled: Option<Instant>,
+    /// Each agent's status at the last look; `None` before the first one.
+    agents: Option<HashMap<String, String>>,
+    /// Screen rows the menu items take, from the last full draw.
+    used: usize,
+    /// What is on screen now: (row from 1, painted text).
+    rows: Vec<(usize, String)>,
+}
+
+impl Default for Buddy {
+    fn default() -> Self {
+        let now = Instant::now();
+        Buddy {
+            on: false,
+            mode: 0,
+            icon: String::new(),
+            chat: false,
+            history: Vec::new(),
+            pending: None,
+            conversation: 0,
+            failed: None,
+            said: None,
+            next: now + FIRST,
+            remarks: 0,
+            frame: 0,
+            stepped: now,
+            polled: None,
+            agents: None,
+            used: 0,
+            rows: Vec::new(),
+        }
+    }
+}
+
+/// Where the buddy goes: only rows the menu leaves empty, or else the blank top row. Every free row
+/// is returned, so the previous position is wiped.
+fn float(height: usize, used: usize, face: &str, said: Option<&str>, frame: usize) -> Vec<(usize, String)> {
+    let pad = |text: String, style: &str| {
+        let text = clip(&text, WIDTH);
+        let space = " ".repeat(WIDTH.saturating_sub(cells(&text)));
+        format!("{}{space}", paint(style, &text))
+    };
+    let free = height.saturating_sub(used);
+    if free < 2 {
+        // One line: the icon, then the remark.
+        let icon = face.split(' ').next().unwrap_or_default();
+        let text = said.map_or_else(|| face.to_string(), |said| format!("{icon} {said}"));
+        let row = if free == 1 { height } else { 1 };
+        return if height == 0 { Vec::new() } else { vec![(row, pad(text, ACCENT))] };
+    }
+    let mut bubble = said.map_or_else(Vec::new, |said| wrap(said, WIDTH - 1));
+    let room = BUBBLE.min(free - 1);
+    if bubble.len() > room {
+        bubble.truncate(room);
+        if let Some(last) = bubble.last_mut() {
+            *last = format!("{}…", clip(last, WIDTH - 2).trim_end_matches('…'));
+        }
+    }
+    let block = 1 + bubble.len();
+    // It drifts sideways, and up a row when there is one to spare.
+    let lift = if free > block { frame / 2 % 2 } else { 0 };
+    let top = height + 1 - block - lift;
+    let mut rows: Vec<(usize, String)> = (used + 1..=height).map(|row| (row, " ".repeat(WIDTH))).collect();
+    let drift = [0, 1, 2, 1][frame % 4];
+    rows[top - used - 1].1 = pad(format!("{}{face}", " ".repeat(drift)), ACCENT);
+    for (i, line) in bubble.into_iter().enumerate() {
+        rows[top - used + i].1 = pad(format!(" {line}"), DIM);
+    }
+    rows
+}
+
+/// What changed since the last look that is worth a remark: a newly blocked agent before a done one.
+fn news(before: &HashMap<String, String>, agents: &[Value]) -> Option<(bool, String)> {
+    let changed = |status: &str| {
+        agents
+            .iter()
+            .find(|a| text(&a["agent_status"]) == status && before.get(text(&a["pane_id"])).is_some_and(|was| was != status))
+            .map(|a| a["display_agent"].as_str().unwrap_or_else(|| text(&a["agent"])).to_string())
+    };
+    changed("blocked").map(|name| (true, name)).or_else(|| changed("done").map(|name| (false, name)))
+}
+
+fn transcript(history: &[Turn]) -> String {
+    let from = history.len().saturating_sub(REMEMBERED);
+    history[from..]
+        .iter()
+        .map(|turn| format!("{}: {}", turn.who.map_or(t!("note.you"), |mode| MODES[mode].1), turn.text))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+impl Buddy {
+    fn name(&self) -> &'static str {
+        MODES[self.mode].1
+    }
+
+    /// Takes the settings, before anything is drawn from them.
+    pub fn follow(&mut self, config: &Config) {
+        self.on = config.buddy;
+        self.mode = MODES.iter().position(|(value, _)| *value == config.buddy_mode).unwrap_or(0);
+        self.icon = data::find("gollum").map_or_else(String::new, |entry| data::icon(entry, false, config.pixel_icons));
+    }
+
+    /// Puts it on screen for a full draw; `used` is how many rows the menu takes.
+    pub fn place(&mut self, height: usize, used: usize) -> &[(usize, String)] {
+        self.used = used;
+        self.rows = self.frame_rows(height);
+        &self.rows
+    }
+
+    fn frame_rows(&self, height: usize) -> Vec<(usize, String)> {
+        if !self.on {
+            return Vec::new();
+        }
+        let face = format!("{} {}", self.icon, self.name());
+        let said = if self.pending.is_some() { Some(t!("buddy.thinking")) } else { self.said.as_ref().map(|(text, _)| text.as_str()) };
+        float(height, self.used, &face, said, self.frame)
+    }
+
+    /// Whether a click on `row` is on the buddy. A row either side counts, as it drifts up and
+    /// down; the rest of the empty space does nothing.
+    pub fn hit(&self, row: usize) -> bool {
+        let painted = || self.rows.iter().filter(|(_, text)| text.starts_with('\x1b')).map(|(y, _)| *y);
+        let (Some(first), Some(last)) = (painted().min(), painted().max()) else { return false };
+        (first - 1..=last + 1).contains(&row) && self.rows.iter().any(|(y, _)| *y == row)
+    }
+
+    fn remark(&mut self, text: String, now: Instant) {
+        self.said = Some((text, now + SHOWN));
+        self.next = now + EVERY;
+    }
+
+    /// A built-in line, chosen by the clock and the turn; no model is asked.
+    fn idle(&mut self, hour: u16, now: Instant) {
+        let late = !(5..23).contains(&hour) && self.remarks % 2 == 0;
+        let key = if late { LATE[self.mode] } else { IDLE[self.mode][self.remarks % IDLE[self.mode].len()] };
+        self.remarks += 1;
+        self.remark(at(key).to_string(), now);
+    }
+}
+
+impl Ui {
+    /// Moves the buddy and lets it speak, repainting only its own rows.
+    pub(super) fn buddy_tick(&mut self, now: Instant) {
+        if !self.buddy.on {
+            return;
+        }
+        if self.buddy.polled.is_none_or(|at| now - at >= POLL) {
+            self.buddy.polled = Some(now);
+            self.background(herdr::agents, |ui, reply| {
+                let Ok(reply) = reply else { return };
+                let agents = list(&reply["agents"]);
+                let buddy = &mut ui.buddy;
+                if let Some((blocked, name)) = buddy.agents.as_ref().and_then(|before| news(before, agents)) {
+                    let key = if blocked { BLOCKED } else { DONE }[buddy.mode];
+                    buddy.remark(fill(at(key), &[("name", &name)]), Instant::now());
+                }
+                buddy.agents = Some(agents.iter().map(|a| (text(&a["pane_id"]).to_string(), text(&a["agent_status"]).to_string())).collect());
+            });
+        }
+        if now - self.buddy.stepped < STEP {
+            return;
+        }
+        self.buddy.stepped = now;
+        self.buddy.frame += 1;
+        if self.buddy.said.as_ref().is_some_and(|(_, until)| now >= *until) {
+            self.buddy.said = None;
+        }
+        if now >= self.buddy.next && !self.buddy.chat && self.buddy.pending.is_none() {
+            self.buddy.idle(time::hour(), now);
+        }
+        let rows = self.buddy.frame_rows(self.size.1);
+        if rows != self.buddy.rows {
+            let out: String = rows.iter().map(|(y, row)| format!("\x1b[{y};1H{}", clip(row, self.size.0))).collect();
+            console::write(&out);
+            self.buddy.rows = rows;
+        }
+    }
+
+    pub(super) fn toggle_chat(&mut self) {
+        let open = !self.buddy.chat;
+        self.active = None;
+        self.reset_view();
+        self.buddy.chat = open;
+        if open {
+            (self.buddy.said, self.scroll) = (None, usize::MAX);
+        }
+        // Before drawing, so a slow resize shows as opening.
+        self.fit();
+        self.draw();
+    }
+
+    fn type_chat(&mut self, text: &str) {
+        let label = t!("buddy.label", name = self.buddy.name());
+        self.start_input(&label, text, |ui, said| ui.send_chat(said));
+    }
+
+    fn send_chat(&mut self, said: &str) {
+        if self.buddy.pending.is_some() {
+            // The words stay in the box until the last answer is in.
+            self.say(t!("buddy.wait"), WARN);
+            return self.type_chat(said);
+        }
+        self.buddy.history.push(Turn { who: None, text: said.into() });
+        self.ask_buddy();
+        // The box stays for the next line; Esc closes it.
+        self.type_chat("");
+    }
+
+    fn ask_buddy(&mut self) {
+        let (mode, conversation) = (self.buddy.mode, self.buddy.conversation);
+        self.buddy.pending = Some(conversation);
+        self.buddy.failed = None;
+        let system = at(SYSTEM[mode]);
+        let prompt = t!("buddy.prompt", history = transcript(&self.buddy.history), name = MODES[mode].1);
+        let config = data::config();
+        self.background(
+            move || {
+                let dir = data::dir();
+                std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                Brain::named(&config.brain).ask_as(&config.light_model, &config.light_effort, system, &prompt, &[], &dir)
+            },
+            move |ui, reply| ui.answered(mode, conversation, reply),
+        );
+    }
+
+    fn answered(&mut self, mode: usize, conversation: usize, reply: Result<String, String>) {
+        if self.buddy.pending != Some(conversation) {
+            return;
+        }
+        self.buddy.pending = None;
+        match reply {
+            Ok(text) => self.buddy.history.push(Turn { who: Some(mode), text }),
+            Err(why) => self.buddy.failed = Some(why),
+        }
+        if self.buddy.chat {
+            self.scroll = usize::MAX;
+        } else {
+            self.buddy.remark(t!("buddy.replied").into(), Instant::now());
+        }
+    }
+
+    fn clear_chat(&mut self) {
+        let buddy = &mut self.buddy;
+        buddy.history.clear();
+        (buddy.pending, buddy.failed) = (None, None);
+        buddy.conversation += 1;
+    }
+
+    /// The newest turn is at the bottom, next to the buttons.
+    pub(super) fn buddy_lines(&self, width: usize) -> Vec<Line> {
+        let buddy = &self.buddy;
+        let mut out = Vec::new();
+        if buddy.history.is_empty() {
+            out.extend(wrapped(t!("buddy.help"), width, DIM));
+            out.push(gap());
+        }
+        for turn in &buddy.history {
+            let (who, style) = turn.who.map_or((t!("note.you"), DIM), |mode| (MODES[mode].1, ACCENT));
+            out.push(line(who, style));
+            out.extend(wrapped(&turn.text, width, "0"));
+            out.push(gap());
+        }
+        if buddy.pending.is_some() {
+            out.extend([line(t!("buddy.thinking"), WARN), gap()]);
+        }
+        if let Some(why) = &buddy.failed {
+            out.extend(wrapped(why, width, BAD));
+            out.push(button(t!("buddy.retry"), WARN, Ui::ask_buddy));
+            out.push(gap());
+        }
+        if self.input.is_none() {
+            out.push(button(t!("buddy.chat"), ACCENT, |ui| ui.type_chat("")));
+        }
+        for (i, (value, name)) in MODES.iter().enumerate() {
+            let (mark, style) = if buddy.mode == i { ("●", GOOD) } else { ("○", DIM) };
+            out.push(button(format!("{mark} {name}"), style, move |ui| {
+                if let Err(error) = data::save(json!({ "buddyMode": value })) {
+                    ui.say(error, BAD);
+                }
+                ui.scroll = usize::MAX;
+            }));
+        }
+        if !buddy.history.is_empty() {
+            out.push(button(t!("buddy.clear"), DIM, Ui::clear_chat));
+        }
+        out.push(button(t!("common.close"), DIM, Ui::toggle_chat));
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn floats_only_where_the_menu_is_not() {
+        let said = "yakin, precious? kalau datanya kosong gimana? terus kalau servernya mati juga?";
+        for height in 1..40 {
+            let step = if height > 22 { 2 } else { 1 };
+            let used = 1 + ((height - 1) / step).min(11) * step;
+            for frame in 0..8 {
+                let rows = float(height, used, "🐟 Sméagol", Some(said), frame);
+                assert!(!rows.is_empty(), "{height}");
+                for (y, row) in rows {
+                    assert!((1..=height).contains(&y) && (y > used || y == 1), "{height}: row {y}");
+                    assert_eq!(cells(&row), WIDTH, "{height}: {row:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_click_on_or_beside_it_counts() {
+        let mut buddy = Buddy { on: true, ..Buddy::default() };
+        buddy.place(40, 23);
+        assert!(buddy.hit(40) && buddy.hit(39));
+        assert!(!buddy.hit(30) && !buddy.hit(23));
+        // No free row: the blank top one is it, and the menu under it stays the menu's.
+        buddy.place(12, 12);
+        assert!(buddy.hit(1) && !buddy.hit(2));
+    }
+
+    #[test]
+    fn remarks_on_a_change_and_never_on_what_was_already_so() {
+        let agent = |status: &str| [json!({ "pane_id": "p1", "display_agent": "Sam", "agent_status": status })];
+        let before = |status: &str| HashMap::from([("p1".to_string(), status.to_string())]);
+        assert_eq!(news(&before("working"), &agent("blocked")), Some((true, "Sam".into())));
+        assert_eq!(news(&before("working"), &agent("done")), Some((false, "Sam".into())));
+        assert_eq!(news(&before("blocked"), &agent("blocked")), None);
+        assert_eq!(news(&HashMap::new(), &agent("done")), None);
+    }
+
+    #[test]
+    fn an_answer_to_a_cleared_chat_is_dropped() {
+        let mut ui = Ui::new(channel().0, channel().0);
+        ui.buddy.pending = Some(0);
+        ui.clear_chat();
+        ui.answered(0, 0, Ok("lama".into()));
+        assert!(ui.buddy.history.is_empty());
+    }
+}

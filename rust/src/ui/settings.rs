@@ -324,6 +324,16 @@ impl Ui {
         out.push(button(if pixels { t!("settings.toEmoji") } else { t!("settings.toPixel") }, DIM, move |ui| ui.save_setting(json!({ "pixelIcons": !pixels }))));
         out.push(gap());
 
+        let buddy = now.buddy;
+        section(&mut out, "BUDDY", if buddy { t!("set.buddyOn") } else { t!("set.off") });
+        out.push(button(if buddy { t!("set.turnOff") } else { t!("set.turnOn") }, DIM, move |ui| ui.save_setting(json!({ "buddy": !buddy }))));
+        if buddy {
+            let mode = if now.buddy_mode == "gollum" { "gollum" } else { "smeagol" };
+            options(&mut out, &[("smeagol", "Sméagol"), ("gollum", "Gollum")], mode, |ui, value| ui.save_setting(json!({ "buddyMode": value })));
+        } else {
+            out.push(gap());
+        }
+
         let (notify, eye) = (now.notify, now.second_eye);
         section(&mut out, t!("set.notify"), if notify { t!("set.notifyOn") } else { t!("set.off") });
         out.push(button(if notify { t!("set.turnOff") } else { t!("set.turnOn") }, DIM, move |ui| ui.save_setting(json!({ "notify": !notify }))));

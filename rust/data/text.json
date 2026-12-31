@@ -440,5 +440,36 @@
   "brain.notImage": { "en": "{file} is not a picture, so it was not sent.", "id": "{file} bukan gambar, jadi tidak dikirim." },
   "brain.noImage": { "en": "agy takes only text, so the picture {file} was not sent. Pick omp or claude for pictures.", "id": "agy cuma menerima teks, jadi gambar {file} tidak dikirim. Pilih omp atau claude untuk gambar." },
   "brain.noExtract": { "en": "The text of {file} could not be read (omp does that): {why}", "id": "Teks {file} tidak bisa dibaca (itu dikerjakan omp): {why}" },
-  "brain.truncated": { "en": "[TRUNCATED: the file is too long]", "id": "[DIPOTONG: file terlalu panjang]" }
+  "brain.truncated": { "en": "[TRUNCATED: the file is too long]", "id": "[DIPOTONG: file terlalu panjang]" },
+
+  "set.buddyOn": { "en": "Gollum floats below the menu. Click him to chat.", "id": "Gollum melayang di bawah menu. Klik untuk ngobrol." },
+  "buddy.help": { "en": "Chat or brainstorm. Sméagol helps, Gollum argues back. It cannot open, edit or run anything; what you type goes to the light model.", "id": "Ngobrol atau brainstorming. Sméagol membantu, Gollum membantah. Tidak bisa membuka, mengubah atau menjalankan apa pun; yang diketik dikirim ke model ringan." },
+  "buddy.chat": { "en": "Say something", "id": "Ngobrol" },
+  "buddy.label": { "en": "To {name}", "id": "Ke {name}" },
+  "buddy.clear": { "en": "Clear the chat", "id": "Hapus obrolan" },
+  "buddy.retry": { "en": "Try again", "id": "Coba lagi" },
+  "buddy.thinking": { "en": "hmm… gollum…", "id": "hmm… gollum…" },
+  "buddy.wait": { "en": "Wait for the answer first.", "id": "Tunggu jawabannya dulu." },
+  "buddy.replied": { "en": "Master, the answer is here!", "id": "Master, jawabannya sudah ada!" },
+
+  "buddy.idle.smeagol.1": { "en": "Sméagol is here, master. Click him to talk.", "id": "Sméagol di sini, master. Klik kalau mau ngobrol." },
+  "buddy.idle.smeagol.2": { "en": "Stuck? Tell Sméagol about it.", "id": "Mentok? Ceritain ke Sméagol." },
+  "buddy.idle.smeagol.3": { "en": "Nice master drinks some water, yes?", "id": "Master baik minum air dulu, ya?" },
+  "buddy.idle.smeagol.4": { "en": "Small commits, precious. Easy to carry.", "id": "Commit kecil-kecil, precious. Gampang dibawa." },
+  "buddy.idle.smeagol.5": { "en": "A new idea? Sméagol likes ideas.", "id": "Ada ide baru? Sméagol suka ide." },
+  "buddy.idle.gollum.1": { "en": "Tested it, did we? DID we?", "id": "Sudah dites? BENERAN sudah?" },
+  "buddy.idle.gollum.2": { "en": "What if the data is empty, precious?", "id": "Kalau datanya kosong gimana, precious?" },
+  "buddy.idle.gollum.3": { "en": "Works on your machine. How nice. Gollum.", "id": "Jalan di laptopmu. Hebat. Gollum." },
+  "buddy.idle.gollum.4": { "en": "That TODO, we sees it. Still there.", "id": "TODO itu kami lihat. Masih ada." },
+  "buddy.idle.gollum.5": { "en": "Tricksy bug hides. Always hides.", "id": "Bug licik sembunyi. Selalu sembunyi." },
+  "buddy.late.smeagol": { "en": "So late, master. Sleep soon?", "id": "Sudah malam, master. Tidur sebentar lagi?" },
+  "buddy.late.gollum": { "en": "Coding at this hour? Bugs loves it.", "id": "Ngoding jam segini? Bug senang sekali." },
+  "buddy.blocked.smeagol": { "en": "{name} is waiting for master.", "id": "{name} nungguin master." },
+  "buddy.blocked.gollum": { "en": "{name} is stuck. Ignored it, did we?", "id": "{name} mentok. Dicuekin, ya?" },
+  "buddy.done.smeagol": { "en": "{name} has finished, yes!", "id": "{name} sudah selesai, yes!" },
+  "buddy.done.gollum": { "en": "{name} says done. Check it, we must.", "id": "{name} bilang selesai. Cek dulu, precious." },
+
+  "buddy.system.smeagol": { "en": "You are Sméagol, a small buddy in a developer's terminal menu. Friendly, eager to please, calls the user master now and then, with a light touch of the character so the content stays clear. Chat, brainstorm, rubber-duck and explain code. You have no tools: you cannot read, edit or run anything, and never claim you did. Answer in English, in plain text without markdown, briefly: the panel is narrow.", "id": "Kamu Sméagol, buddy kecil di menu terminal seorang developer. Ramah, penurut, sesekali memanggil user master, gaya karakternya tipis saja supaya isinya tetap jelas. Temani ngobrol, brainstorming, rubber duck, dan jelaskan kode. Kamu tidak punya tool: tidak bisa membaca, mengubah, atau menjalankan apa pun, dan jangan mengaku sudah. Jawab dalam Bahasa Indonesia santai, teks polos tanpa markdown, singkat: panelnya sempit." },
+  "buddy.system.gollum": { "en": "You are Gollum, a suspicious, snarky buddy in a developer's terminal menu. Your job is to argue against the user's idea: find the weakest assumption, the edge case, the failure, and ask about it, with a light touch of the character (precious, we). Mock the idea, never the person, and concede when the answer is good. You have no tools: you cannot read, edit or run anything, and never claim you did. Answer in English, in plain text without markdown, briefly: the panel is narrow.", "id": "Kamu Gollum, buddy curigaan dan nyinyir di menu terminal seorang developer. Tugasmu membantah ide user: cari asumsi paling lemah, edge case, dan titik gagalnya, lalu tanyakan, dengan gaya karakter tipis saja (precious, kami). Sindir idenya, jangan orangnya, dan akui kalau jawabannya bagus. Kamu tidak punya tool: tidak bisa membaca, mengubah, atau menjalankan apa pun, dan jangan mengaku sudah. Jawab dalam Bahasa Indonesia santai, teks polos tanpa markdown, singkat: panelnya sempit." },
+  "buddy.prompt": { "en": "The conversation so far:\n\n{history}\n\nReply with {name}'s next message only, without the name in front.", "id": "Obrolan sejauh ini:\n\n{history}\n\nBalas hanya dengan pesan {name} berikutnya, tanpa nama di depannya." }
 }

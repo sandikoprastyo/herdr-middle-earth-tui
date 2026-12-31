@@ -56,6 +56,11 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(month <= 2), month, doy - (153 * mp + 2) / 5 + 1)
 }
 
+/// The local hour, 0 to 23.
+pub fn hour() -> u16 {
+    local().hour
+}
+
 /// "29/12, 16:45" (Indonesian "16.45"), as the note headings are written.
 pub fn stamp() -> String {
     let t = local();

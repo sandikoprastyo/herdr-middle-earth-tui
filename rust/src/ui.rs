@@ -1,6 +1,7 @@
 //! The clickable rail: folded it is a column of items; a click widens it into a panel.
 //! The views live in the submodules; this file owns the screen, the clicks and the typing.
 mod boards;
+mod buddy;
 mod inbox;
 mod panels;
 mod settings;
@@ -236,6 +237,8 @@ struct Ui {
     /// What the loaders fetched for the views.
     data: panels::Data,
     setting: settings::State,
+    /// Outlives the views: the chat is still there when opened again.
+    buddy: buddy::Buddy,
     jobs: Sender<Job>,
     events: Sender<Event>,
     /// Resizes asked for and not yet done.
@@ -264,6 +267,7 @@ impl Ui {
             resuming: None,
             data: panels::Data::default(),
             setting: settings::State::default(),
+            buddy: buddy::Buddy::default(),
             jobs,
             events,
             resizing: 0,
@@ -273,16 +277,24 @@ impl Ui {
     /// Asks for the width that fits what is open.
     fn fit(&mut self) {
         self.resizing += 1;
-        let _ = self.jobs.send(Job::Resize(self.active.is_some()));
+        let _ = self.jobs.send(Job::Resize(self.widened()));
     }
 
     /// A panel was asked for and the pane has not widened for it yet.
     fn opening(&self) -> bool {
-        self.active.is_some() && self.resizing > 0 && self.size.0 <= FOLDED + 10
+        self.widened() && self.resizing > 0 && self.size.0 <= FOLDED + 10
     }
 
     fn view(&self) -> &'static str {
+        if self.buddy.chat {
+            return "Buddy";
+        }
         self.active.map_or("", |i| ITEMS[i].1)
+    }
+
+    /// Whether the panel is out: a menu item's, or the buddy's chat.
+    fn widened(&self) -> bool {
+        self.active.is_some() || self.buddy.chat
     }
 
     /// Runs `job` off the menu's thread and applies its answer when it arrives.
@@ -345,6 +357,7 @@ impl Ui {
         self.notice = None;
         self.data = panels::Data::default();
         self.setting = settings::State::default();
+        self.buddy.chat = false;
     }
 
     /// Jump to another menu item, as if it had been clicked.
@@ -375,6 +388,7 @@ impl Ui {
             "Wiki" => self.wiki_lines(width),
             "Musik" => self.music_lines(width),
             "Setting" => self.setting_lines(width),
+            "Buddy" => self.buddy_lines(width),
             _ => Vec::new(),
         };
         if let Some(input) = &self.input {
@@ -387,7 +401,8 @@ impl Ui {
             Some((text, style)) => wrapped(text, width, style).collect(),
             None => vec![gap()],
         };
-        out.extend([line(self.active.map_or("", |i| text::at(ITEMS[i].2)), ACCENT), gap()]);
+        let title = if self.buddy.chat { "BUDDY" } else { self.active.map_or("", |i| text::at(ITEMS[i].2)) };
+        out.extend([line(title, ACCENT), gap()]);
         let visible = height.saturating_sub(out.len());
         self.scroll = self.scroll.min(body.len().saturating_sub(visible));
         out.extend(body.into_iter().skip(self.scroll).take(visible));
@@ -402,8 +417,14 @@ impl Ui {
             self.load();
         }
         let (width, height) = self.size;
+        self.buddy.follow(&data::config());
+        // Turned off, here or in another menu, while its chat was out.
+        if self.buddy.chat && !self.buddy.on {
+            self.buddy.chat = false;
+            self.fit();
+        }
         // Built first: reading a note marks it read, which the badges must reflect.
-        let side = (self.active.is_some() && width > FOLDED + 10).then(|| self.panel(width - FOLDED - 2, height));
+        let side = (self.widened() && width > FOLDED + 10).then(|| self.panel(width - FOLDED - 2, height));
         let unread = |files: bool| self.inbox.iter().filter(|n| n.unread && n.attachments.is_empty() != files).count();
         let mut menu = vec![if self.opening() { paint(WARN, &format!("  {}", t!("menu.opening"))) } else { String::new() }];
         self.step = if height > ITEMS.len() * 2 { 2 } else { 1 };
@@ -427,11 +448,13 @@ impl Ui {
             }
         }
         self.rows.clear();
+        let floating = self.buddy.place(height, menu.len());
         let mut out = String::new();
         for y in 0..height {
             // Nothing is written past the pane's edge: a long last line would scroll the screen and
             // every click would land one row off.
-            out += &format!("\x1b[{};1H{}\x1b[K", y + 1, menu.get(y).map_or_else(String::new, |item| clip(item, width)));
+            let item = floating.iter().find(|(row, _)| *row == y + 1).map(|(_, text)| text).or_else(|| menu.get(y));
+            out += &format!("\x1b[{};1H{}\x1b[K", y + 1, item.map_or_else(String::new, |item| clip(item, width)));
             let Some(side) = &side else { continue };
             let entry = side.get(y);
             if let Some(act) = entry.and_then(|e| e.act.clone()) {
@@ -466,7 +489,12 @@ impl Ui {
             }
             return;
         }
-        if x != FOLDED && y >= 2 && (y - 2) % self.step == 0 && (y - 2) / self.step < self.menu_shown() {
+        if x < FOLDED && self.buddy.hit(y) {
+            // As with the menu items: a second click before the chat shows does not close it.
+            if !self.buddy.chat || !self.opening() {
+                self.toggle_chat();
+            }
+        } else if x != FOLDED && y >= 2 && (y - 2) % self.step == 0 && (y - 2) / self.step < self.menu_shown() {
             let item = (y - 2) / self.step + self.menu_top;
             // A second click before the panel shows means "open", not "close it again".
             if self.active != Some(item) || !self.opening() {
@@ -599,6 +627,7 @@ pub fn run() {
             settle = None;
             ui.fit();
         }
+        ui.buddy_tick(Instant::now());
         if refresh.elapsed() >= Duration::from_secs(3) {
             refresh = Instant::now();
             ui.refresh_inbox();
@@ -628,6 +657,18 @@ mod tests {
         ui.resizing = 0; // the resize is done, or failed
         ui.click(3, 2);
         assert_eq!(ui.active, None);
+    }
+
+    #[test]
+    fn every_resize_asked_for_is_counted() {
+        let (jobs, asked) = channel();
+        let mut ui = Ui::new(jobs, channel().0);
+        ui.size = (18, 30);
+        ui.toggle_chat();
+        ui.toggle_chat();
+        ui.click(3, 2);
+        let resizes = asked.try_iter().filter(|job| matches!(job, Job::Resize(_))).count();
+        assert_eq!(ui.resizing, resizes);
     }
 
     #[test]

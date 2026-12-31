@@ -296,6 +296,11 @@ impl Brain {
 
     /// Sends the text and attached files, and gives back what the model said.
     pub fn ask(self, system: &str, prompt: &str, attachments: &[PathBuf], cwd: &Path) -> Result<String, String> {
+        self.ask_as("", "", system, prompt, attachments, cwd)
+    }
+
+    /// Like `ask`, with a model and effort; empty leaves each to the CLI's own default.
+    pub fn ask_as(self, model: &str, effort: &str, system: &str, prompt: &str, attachments: &[PathBuf], cwd: &Path) -> Result<String, String> {
         let mut prompt = prompt.to_string();
         let mut images = Vec::new();
         let mut blocks = Vec::new();
@@ -331,6 +336,12 @@ impl Brain {
             }
             Brain::Agy => (agy_command(), agy_message(system, &prompt)),
         };
+        let thinking = if matches!(self, Brain::Omp) { "--thinking" } else { "--effort" };
+        for (flag, value) in [("--model", model), (thinking, effort)] {
+            if !value.is_empty() {
+                command.args([flag, value]);
+            }
+        }
         let out = run(command.current_dir(empty.as_deref().unwrap_or(cwd)), &input, TIMEOUT);
         let _ = std::fs::remove_file(&system_file);
         if let Some(dir) = &empty {

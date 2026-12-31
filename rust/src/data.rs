@@ -139,6 +139,9 @@ pub struct Config {
     pub notify: bool,
     pub second_eye: bool,
     pub auto_report: bool,
+    /// The floating buddy, and which side of it talks: "smeagol" or "gollum".
+    pub buddy: bool,
+    pub buddy_mode: String,
     /// "omp" or "claude": the CLI that answers as Gandalf.
     pub brain: String,
     /// What characters are started with; empty means the agent's own default.
@@ -160,6 +163,8 @@ fn merged(file: &std::path::Path) -> Map<String, Value> {
     all.insert("secondEye".into(), json!(false));
     all.insert("autoReport".into(), json!(true));
     all.insert("brain".into(), json!("omp"));
+    all.insert("buddy".into(), json!(true));
+    all.insert("buddyMode".into(), json!("smeagol"));
     if let Some(Value::Object(saved)) = read_json(file) {
         all.extend(saved);
     }
@@ -186,6 +191,8 @@ pub fn config() -> Config {
         notify: on("notify"),
         second_eye: on("secondEye"),
         auto_report: on("autoReport"),
+        buddy: on("buddy"),
+        buddy_mode: text("buddyMode"),
         brain: text("brain"),
         light_model: text("lightModel"),
         light_effort: text("lightEffort"),

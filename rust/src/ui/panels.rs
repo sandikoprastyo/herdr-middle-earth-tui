@@ -69,7 +69,7 @@ fn jump(pane: String) -> impl Fn(&mut Ui) {
     move |ui| {
         ui.active = None;
         ui.moved = true;
-        let _ = ui.jobs.send(Job::Resize(false));
+        ui.fit();
         let _ = ui.jobs.send(Job::FocusAgent(pane.clone()));
     }
 }
@@ -272,7 +272,7 @@ impl Ui {
                 button(t!("wiki.openTab"), DIM, move |ui| {
                     ui.active = None;
                     ui.moved = true;
-                    let _ = ui.jobs.send(Job::Resize(false));
+                    ui.fit();
                     let _ = ui.jobs.send(Job::OpenWiki(key, rare));
                 }),
             ];
