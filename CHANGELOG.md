@@ -2,6 +2,14 @@
 
 What changed in each version of `hme-tui`, for the people who use it. Downloads are on the [Releases](https://github.com/sandikoprastyo/herdr-middle-earth-tui/releases) page.
 
+## 1.6.4 - 2026-12-31
+
+### Changed
+
+- The buddy's speech bubbles are developer jokes now, in English and Indonesian, and in chat he is told not to quote the books or films. The Wiki page about Gollum drops a quote too.
+- Each release on GitHub shows its section of this changelog as its notes.
+- The README links the download and this changelog, and says how to check the download and how to update by hand.
+
 ## 1.6.3 - 2026-12-31
 
 ### Changed
