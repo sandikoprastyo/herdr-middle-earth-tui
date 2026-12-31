@@ -7,8 +7,6 @@ pub fn unpainted(text: &str) -> Cow<'_, str> {
     if text.contains('\x1b') { Cow::Owned(text.replace('\x1b', "␛")) } else { Cow::Borrowed(text) }
 }
 
-use std::borrow::Cow;
-
 /// Columns for one character. Where terminals differ it counts high: a line cut early is better
 /// than one that runs past the edge.
 fn columns(c: char) -> usize {
