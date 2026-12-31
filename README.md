@@ -16,7 +16,15 @@ Left: your spaces (named after realms) and agents (named after characters, with 
 
 ![The Changes menu listing uncommitted files and unpushed commits for each repo](docs/changes.png)
 
-The **Changes** menu. Screenshots use sample projects.
+The **Changes** menu.
+
+![The Wiki menu listing your agents, the characters with a skill, the other characters and the places](docs/wiki.png)
+
+The **Wiki** menu: every character and place. Screenshots use sample projects.
+
+<img src="docs/buddy.png" alt="The buddy's two sides: wide blue-eyed Sméagol on the left, narrow green-eyed Gollum on the right" width="420">
+
+The **buddy**: Sméagol (left) and Gollum (right), as the program draws them.
 
 ## What you get
 
@@ -207,7 +215,7 @@ Run the doctor to check your setup (`hme-tui` is the shortcut from [Step 3](#ste
 hme-tui doctor
 ```
 
-![Terminal output of hme-tui.exe doctor: most checks show [ok], agy (not signed in) and glab (not installed) show [--] notes, and the last line says "Nothing to fix."](docs/doctor.png)
+![Output of hme-tui doctor: the checks show [ok], glab (not installed) shows a [--] note, and the last line says "Nothing to fix."](docs/doctor.png)
 
 - `[ok]` means the check passed.
 - `[--]` is a note, not an error. For example, a `[--]` line for an optional tool you do not use, such as `glab`, is fine to leave as it is.
@@ -272,6 +280,58 @@ JIRA_API_TOKEN=...
 TRELLO_API_KEY=...
 TRELLO_TOKEN=...
 ```
+
+## Using /gandalf
+
+`/gandalf` turns one agent into a coordinator: you give it a short request, and it writes a full brief and hands it to another agent in Herdr. Type it in an `omp`, `claude`, `agy` or `opencode` agent running inside Herdr.
+
+### Send a task
+
+```
+/gandalf add a rate limit to the login endpoint
+/gandalf find out why the date picker breaks on Safari, to legolas
+```
+
+Gandalf picks the character that fits the result you asked for (or a plain worker), shows the task, character and model in a few lines, then sends without waiting. It reuses a resting agent or starts a new one, writes the brief to `%APPDATA%\herdr\middle-earth\handoff`, and reports back when the worker stops. It asks for your approval only for something destructive or visible outside your PC, such as a push, tag or release, and it never answers a trust prompt for you.
+
+The agent stays Gandalf until its session ends: it coordinates and answers questions, and each later task you type is dispatched the same way, without `/gandalf`. It does a task itself only when you explicitly ask.
+
+### Check progress
+
+```
+/gandalf status
+```
+
+Lists the newest briefs, with each worker's state and its report if there is one. For a blocked worker it shows the last lines of its screen and leaves the answer to you.
+
+### Move the role
+
+Only one agent can be Gandalf. If another one already is, `/gandalf` tells you which pane it is in and stops. To take over:
+
+```
+/gandalf takeover
+```
+
+The old Gandalf keeps running; only the name moves. A task can follow `takeover`. Do this too after resuming a session: Herdr drops the name when an agent exits.
+
+### Characters
+
+| Character | Picked for | May | May not |
+|---|---|---|---|
+| Gandalf | Coordination (the agent you typed `/gandalf` in); review only when you ask | read, brief, start agents, review | edit or build unless asked |
+| Aragorn | Large features, refactors across files | edit, test, use its own worktree | push, tag, release |
+| Legolas | Finding the cause of a bug | read, run a reproduction | change code (it reports file and line) |
+| Gimli | Build, tests, clear mechanical fixes | run commands, make small edits | redesign, weaken or delete tests |
+| Sam | Docs, daily update, changelog | edit text files, read the git log | change code |
+| Elrond | Design, architecture | read, write a design | implement it |
+| Galadriel | Planning, risks | read, write a plan | implement it |
+| Saruman | Adversarial testing: holes and breaking cases | read, run, write breaking tests | fix what he finds, attack anything outside your PC |
+| Bilbo | Translation, i18n | edit text and locale files | change behaviour |
+| Merry | Environment and repo setup | install project dependencies, edit local config | change global or system settings without approval |
+| Arwen | UI design (with the FigCraft MCP if available) | design, edit UI code | change the logic behind the UI |
+| Faramir | Technology research (compare, recommend) and exploration (what is new) | search and read the web, write the report | edit project code, install or run what he finds, sign in anywhere, send anything out |
+
+Which model and effort each character starts with comes from **Character models** in [Settings](#first-time-setup). How Faramir is locked down is under [Supported agent harnesses](#supported-agent-harnesses).
 
 ## Data and privacy
 
