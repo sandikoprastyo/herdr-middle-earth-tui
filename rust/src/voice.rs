@@ -12,7 +12,7 @@ const RATE: u32 = 22050;
 /// The loudest sample of every sound, about 5 dB under full scale.
 const PEAK: f64 = 18000.0;
 /// Changes with the lines or their treatment, so old files are not played again.
-const FOLDER: &str = "voice-1";
+const FOLDER: &str = "voice-2";
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Cue {
@@ -53,7 +53,7 @@ const LINES: [Line; 16] = [
     line(1, Cue::Grab, "Nasty hands! No!", (0.0, 0.3), 0),
     line(1, Cue::Land, "Gollum! It hurts us.", (0.0, 0.0), 1),
     line(1, Cue::Land, "Tricksy. Very tricksy.", (0.0, 0.4), 0),
-    line(1, Cue::Idle, "Gollum. Gollum.", (0.0, 0.0), 2),
+    line(1, Cue::Idle, "My pull request... yesss.", (0.0, 0.0), 2),
     line(1, Cue::Idle, "We hates broken builds.", (0.45, 0.35), 0),
 ];
 
