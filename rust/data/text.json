@@ -10,6 +10,7 @@
   "menu.wiki": { "en": "Wiki", "id": "Wiki" },
   "menu.music": { "en": "Music", "id": "Musik" },
   "menu.setting": { "en": "Settings", "id": "Setting" },
+  "menu.opening": { "en": "Opening…", "id": "Membuka…" },
 
   "common.loading": { "en": "Loading…", "id": "Memuat…" },
   "common.reload": { "en": "Reload", "id": "Muat ulang" },
@@ -228,6 +229,7 @@
   "herdr.failed": { "en": "herdr {command} failed: {error}", "id": "herdr {command} gagal: {error}" },
   "herdr.unreadable": { "en": "herdr's answer could not be read: {error}", "id": "jawaban herdr tidak terbaca: {error}" },
   "herdr.noPane": { "en": "the tab has no pane", "id": "tab tanpa pane" },
+  "herdr.timedOut": { "en": "herdr {command} took too long", "id": "herdr {command} kelamaan" },
   "usage.timeout": { "en": "claude did not answer", "id": "claude tidak menjawab" },
   "usage.unreadable": { "en": "claude's answer could not be read", "id": "jawaban claude tidak terbaca" },
 

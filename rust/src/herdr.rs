@@ -1,25 +1,25 @@
 //! Calls to Herdr and the answers the menu reads from them. Frequent calls go straight to the
 //! server's named pipe: starting herdr.exe costs about 250 ms each time, the pipe a few.
 use serde_json::{Value, json};
+use std::fs::{File, TryLockError};
 use std::io::{BufRead, BufReader, Write};
-use std::os::windows::process::CommandExt;
-use std::process::Stdio;
+use std::time::Duration;
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub const LABEL: &str = "menu";
+/// A busy machine takes seconds to start herdr.exe; past this it is stuck.
+const LIMIT: Duration = Duration::from_secs(20);
 
 pub fn run(args: &[&str]) -> Result<String, String> {
     let program = std::env::var("HERDR_BIN_PATH").unwrap_or_else(|_| "herdr".into());
-    let out = crate::proc::command(&program)
-        .args(args)
-        .stdin(Stdio::null()) // the child must not eat our console input
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| t!("herdr.spawnFailed", error = e))?;
-    if !out.status.success() {
-        return Err(t!("herdr.failed", command = args.join(" "), error = String::from_utf8_lossy(&out.stderr).trim()));
+    // Its input is a pipe of its own: the child must not eat our console input.
+    let out = crate::proc::output(crate::proc::command(&program).args(args), b"", LIMIT).map_err(|e| t!("herdr.spawnFailed", error = e))?;
+    if out.timed_out {
+        return Err(t!("herdr.timedOut", command = args.join(" ")));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    if !out.ok {
+        return Err(t!("herdr.failed", command = args.join(" "), error = out.stderr.trim()));
+    }
+    Ok(out.stdout)
 }
 
 pub fn api(args: &[&str]) -> Result<Value, String> {
@@ -118,12 +118,31 @@ fn own_pane() -> Option<String> {
     std::env::var("HERDR_PANE_ID").ok()
 }
 
+/// The file one process locks while it opens or closes this tab's menu. Windows drops the lock of
+/// a process that dies, so none is left behind.
+fn tab_lock(tab: &str) -> Result<File, String> {
+    let path = std::env::temp_dir().join(format!("hme-tui-{}.lock", tab.replace(':', "-")));
+    File::options().write(true).create(true).truncate(false).open(&path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// Opens a menu at the right edge of this tab, unless it has one.
 pub fn open_rail() -> Result<(), String> {
     let layout = layout_of(own_pane().as_deref())?;
-    if !rails(text(&layout["tab_id"]))?.is_empty() {
+    let tab = text(&layout["tab_id"]);
+    // Looked at without the lock first, so a toggle is not turned away while there is nothing to do.
+    if !rails(tab)?.is_empty() {
         return Ok(());
     }
+    let lock = tab_lock(tab)?;
+    lock.lock().map_err(|e| e.to_string())?;
+    // Whoever held it may have opened one.
+    if !rails(tab)?.is_empty() {
+        return Ok(());
+    }
+    add_rail(&layout)
+}
+
+fn add_rail(layout: &Value) -> Result<(), String> {
     // Rightmost pane; of those, the tallest.
     let right = list(&layout["panes"])
         .iter()
@@ -143,9 +162,17 @@ pub fn open_rail() -> Result<(), String> {
 
 pub fn toggle() -> Result<(), String> {
     let layout = layout_of(own_pane().as_deref())?;
-    let open = rails(text(&layout["tab_id"]))?;
+    let tab = text(&layout["tab_id"]);
+    let lock = tab_lock(tab)?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        // A menu is being opened or closed here right now: this press is a repeat of that one.
+        Err(TryLockError::WouldBlock) => return Ok(()),
+        Err(TryLockError::Error(error)) => return Err(error.to_string()),
+    }
+    let open = rails(tab)?;
     if open.is_empty() {
-        return open_rail();
+        return add_rail(&layout);
     }
     for pane in open {
         run(&["pane", "close", &pane])?;

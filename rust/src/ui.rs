@@ -9,7 +9,8 @@ use crate::herdr::{self, layout_of, list, text};
 use crate::text::{self, index};
 use crate::width::{cut as clip, wrap};
 use crate::{console, data, music, notes, proc};
-use std::collections::HashMap;
+use serde_json::json;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -110,7 +111,12 @@ fn resize(pane: &str, open: bool) -> Result<(), String> {
             return Ok(());
         }
         let direction = if delta > 0.0 { "right" } else { "left" };
-        herdr::run(&["pane", "resize", "--pane", pane, "--direction", direction, "--amount", &format!("{:.4}", delta.abs())])?;
+        let amount = delta.abs();
+        herdr::report(
+            "pane.resize",
+            json!({ "pane_id": pane, "direction": direction, "amount": amount }),
+            &["pane", "resize", "--pane", pane, "--direction", direction, "--amount", &format!("{amount:.4}")],
+        )?;
     }
     Ok(())
 }
@@ -128,8 +134,36 @@ fn open_wiki(pane: &str, key: &str, rare: bool) -> Result<(), String> {
     herdr::run(&["tab", "rename", text(&opened["plugin_pane"]["pane"]["tab_id"]), title]).map(drop)
 }
 
+/// The next job to do, and how many resizes were dropped on the way: only the last one queued counts.
+fn next_job(queue: &mut VecDeque<Job>) -> (Option<Job>, usize) {
+    let mut stale = 0;
+    while let Some(job) = queue.pop_front() {
+        if matches!(job, Job::Resize(_)) && queue.iter().any(|later| matches!(later, Job::Resize(_))) {
+            stale += 1;
+        } else {
+            return (Some(job), stale);
+        }
+    }
+    (None, stale)
+}
+
 fn work(pane: String, jobs: Receiver<Job>, events: Sender<Event>) {
-    for job in jobs {
+    let mut queue = VecDeque::new();
+    let resized = |count: usize| {
+        if count > 0 {
+            let _ = events.send(Event::Apply(Box::new(move |ui| ui.resizing -= count)));
+        }
+    };
+    loop {
+        if queue.is_empty() {
+            let Ok(job) = jobs.recv() else { return };
+            queue.push_back(job);
+        }
+        queue.extend(jobs.try_iter());
+        let (job, stale) = next_job(&mut queue);
+        resized(stale);
+        let Some(job) = job else { continue };
+        let resizes = usize::from(matches!(job, Job::Resize(_)));
         // These two fold the rail first, so a failure has to open it again to be read.
         let view = match job {
             Job::FocusAgent(_) => Some("Worker"),
@@ -138,8 +172,12 @@ fn work(pane: String, jobs: Receiver<Job>, events: Sender<Event>) {
         };
         let done = match job {
             Job::Resize(open) => resize(&pane, open),
-            Job::FocusBack => herdr::run(&["pane", "focus", "--pane", &pane, "--direction", "left"]).map(drop),
-            Job::FocusAgent(agent) => herdr::run(&["agent", "focus", &agent]).map(drop),
+            Job::FocusBack => herdr::report(
+                "pane.focus_direction",
+                json!({ "pane_id": pane, "direction": "left" }),
+                &["pane", "focus", "--pane", &pane, "--direction", "left"],
+            ),
+            Job::FocusAgent(agent) => herdr::report("agent.focus", json!({ "target": agent }), &["agent", "focus", &agent]),
             // Each page opens as its own tab next to the terminals.
             Job::OpenWiki(key, rare) => open_wiki(&pane, key, rare),
             // A rail left alone in its tab has nothing to sit beside.
@@ -159,6 +197,7 @@ fn work(pane: String, jobs: Receiver<Job>, events: Sender<Event>) {
             }
             (Ok(()), _) => {}
         }
+        resized(resizes);
     }
 }
 
@@ -199,6 +238,8 @@ struct Ui {
     setting: settings::State,
     jobs: Sender<Job>,
     events: Sender<Event>,
+    /// Resizes asked for and not yet done.
+    resizing: usize,
 }
 
 impl Ui {
@@ -225,7 +266,19 @@ impl Ui {
             setting: settings::State::default(),
             jobs,
             events,
+            resizing: 0,
         }
+    }
+
+    /// Asks for the width that fits what is open.
+    fn fit(&mut self) {
+        self.resizing += 1;
+        let _ = self.jobs.send(Job::Resize(self.active.is_some()));
+    }
+
+    /// A panel was asked for and the pane has not widened for it yet.
+    fn opening(&self) -> bool {
+        self.active.is_some() && self.resizing > 0 && self.size.0 <= FOLDED + 10
     }
 
     fn view(&self) -> &'static str {
@@ -305,9 +358,10 @@ impl Ui {
         self.active = item;
         self.reset_view();
         self.refresh_inbox();
+        // Before drawing, so a slow resize shows as opening.
+        self.fit();
         self.draw();
         self.load();
-        let _ = self.jobs.send(Job::Resize(item.is_some()));
     }
 
     fn panel(&mut self, width: usize, height: usize) -> Vec<Line> {
@@ -351,7 +405,7 @@ impl Ui {
         // Built first: reading a note marks it read, which the badges must reflect.
         let side = (self.active.is_some() && width > FOLDED + 10).then(|| self.panel(width - FOLDED - 2, height));
         let unread = |files: bool| self.inbox.iter().filter(|n| n.unread && n.attachments.is_empty() != files).count();
-        let mut menu = vec![String::new()];
+        let mut menu = vec![if self.opening() { paint(WARN, &format!("  {}", t!("menu.opening"))) } else { String::new() }];
         self.step = if height > ITEMS.len() * 2 { 2 } else { 1 };
         let shown = self.menu_shown();
         self.menu_top = self.menu_top.min(ITEMS.len() - shown);
@@ -414,7 +468,10 @@ impl Ui {
         }
         if x != FOLDED && y >= 2 && (y - 2) % self.step == 0 && (y - 2) / self.step < self.menu_shown() {
             let item = (y - 2) / self.step + self.menu_top;
-            self.open((self.active != Some(item)).then_some(item));
+            // A second click before the panel shows means "open", not "close it again".
+            if self.active != Some(item) || !self.opening() {
+                self.open((self.active != Some(item)).then_some(item));
+            }
         } else {
             self.notice = before;
         }
@@ -514,7 +571,7 @@ pub fn run() {
     let mut ui = Ui::new(jobs, events);
     ui.size = console::size().unwrap_or((FOLDED, 24));
     ui.draw();
-    let _ = ui.jobs.send(Job::Resize(false));
+    ui.fit();
     // Resume after a reboot if it was left on.
     if let Err(error) = music::start() {
         ui.say(error, BAD);
@@ -540,7 +597,7 @@ pub fn run() {
         // Herdr keeps split ratios, so another window size squeezes or widens the rail: steer it back.
         if settle.is_some_and(|at| Instant::now() >= at) {
             settle = None;
-            let _ = ui.jobs.send(Job::Resize(ui.active.is_some()));
+            ui.fit();
         }
         if refresh.elapsed() >= Duration::from_secs(3) {
             refresh = Instant::now();
@@ -559,7 +616,27 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{Ui, channel};
+    use super::{Job, Ui, VecDeque, channel, next_job};
+
+    #[test]
+    fn a_second_click_closes_only_once_the_panel_could_be_seen() {
+        let mut ui = Ui::new(channel().0, channel().0);
+        ui.size = (18, 30);
+        ui.click(3, 2);
+        ui.click(3, 2);
+        assert_eq!(ui.active, Some(0));
+        ui.resizing = 0; // the resize is done, or failed
+        ui.click(3, 2);
+        assert_eq!(ui.active, None);
+    }
+
+    #[test]
+    fn only_the_last_queued_resize_is_done_and_the_rest_keep_their_order() {
+        let mut queue = VecDeque::from([Job::Resize(true), Job::FocusBack, Job::Resize(false)]);
+        assert!(matches!(next_job(&mut queue), (Some(Job::FocusBack), 1)));
+        assert!(matches!(next_job(&mut queue), (Some(Job::Resize(false)), 0)));
+        assert!(matches!(next_job(&mut queue), (None, 0)));
+    }
 
     #[test]
     fn a_click_result_is_seen_however_far_the_panel_is_scrolled() {
