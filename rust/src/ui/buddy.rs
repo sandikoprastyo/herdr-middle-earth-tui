@@ -72,6 +72,8 @@ pub struct Buddy {
     polled: Option<Instant>,
     /// Each agent's status at the last look; `None` before the first one.
     agents: Option<HashMap<String, String>>,
+    /// Screen rows it may stand in, from the last full draw.
+    height: usize,
     /// Screen rows the menu items take, from the last full draw.
     used: usize,
     /// Columns it may take, left of the divider as last drawn.
@@ -102,6 +104,7 @@ impl Default for Buddy {
             stepped: now,
             polled: None,
             agents: None,
+            height: 0,
             used: 0,
             width: WIDTH,
             rows: Vec::new(),
@@ -208,15 +211,22 @@ impl Buddy {
         self.den
     }
 
-    /// Puts it on screen for a full draw; `used` is how many rows the menu takes.
+    /// Whether it is drawn in the menu's own rows.
+    pub fn floats(&self) -> bool {
+        self.on && !self.window
+    }
+
+    /// Puts it on screen for a full draw, in the first `height` rows; `used` is how many of them
+    /// the menu takes.
     pub fn place(&mut self, height: usize, used: usize, width: usize) -> &[(usize, String)] {
-        (self.used, self.width) = (used, width);
-        self.rows = self.frame_rows(height);
+        (self.height, self.used, self.width) = (height, used, width);
+        self.rows = self.frame_rows();
         &self.rows
     }
 
-    fn frame_rows(&self, height: usize) -> Vec<(usize, String)> {
-        if !self.on || self.window {
+    fn frame_rows(&self) -> Vec<(usize, String)> {
+        let height = self.height;
+        if !self.floats() {
             return Vec::new();
         }
         let face = format!("{} {}", self.icon, self.name());
@@ -294,7 +304,7 @@ impl Ui {
         if now >= self.buddy.next && !self.buddy.chat && self.buddy.pending.is_none() {
             self.buddy.idle(time::hour(), now);
         }
-        let rows = self.buddy.frame_rows(self.size.1);
+        let rows = self.buddy.frame_rows();
         if rows != self.buddy.rows {
             let out: String = rows.iter().map(|(y, row)| format!("\x1b[{y};1H{}", clip(row, self.size.0))).collect();
             console::write(&out);
@@ -456,6 +466,29 @@ mod tests {
         // Turned off, he has none.
         (ui.size.1, ui.buddy.den) = (60, false);
         assert_eq!(ui.den(), 0);
+    }
+
+    #[test]
+    fn the_version_takes_the_last_row_only_when_menu_and_buddy_leave_it() {
+        let mut ui = super::Ui::new(std::sync::mpsc::channel().0, std::sync::mpsc::channel().0);
+        let used = super::super::ITEMS.len() + 1;
+        let shown = |ui: &mut super::Ui, height| {
+            ui.size.1 = height;
+            ui.version_row(used).is_some_and(|row| row.contains(concat!("v", env!("CARGO_PKG_VERSION"))))
+        };
+        (ui.size.0, ui.buddy.on) = (18, false);
+        assert!(!shown(&mut ui, used) && shown(&mut ui, used + 1));
+        // The column's buddy keeps a row of its own under the menu.
+        ui.buddy.on = true;
+        assert!(!shown(&mut ui, used + 1) && shown(&mut ui, used + 2));
+        // The window buddy's rows stay blank above it.
+        (ui.buddy.window, ui.buddy.den) = (true, true);
+        assert!(!shown(&mut ui, used + super::DEN) && shown(&mut ui, used + super::DEN + 1));
+        // Never cut: not beside the icons, nor in a pane narrower than it.
+        ui.rail = super::super::ICONS;
+        assert!(!shown(&mut ui, 60));
+        (ui.rail, ui.size.0) = (super::super::FOLDED, 5);
+        assert!(!shown(&mut ui, 60));
     }
     use super::*;
 

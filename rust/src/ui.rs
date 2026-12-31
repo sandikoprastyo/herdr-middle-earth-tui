@@ -368,6 +368,15 @@ impl Ui {
         if self.buddy.den() && self.size.1 > ITEMS.len() + buddy::DEN { buddy::DEN } else { 0 }
     }
 
+    /// The installed version, for the menu's last row: whole, and only where the menu's `used`
+    /// rows and the buddy leave that row free.
+    fn version_row(&self, used: usize) -> Option<String> {
+        let label = format!("  v{}", crate::update::CURRENT);
+        let kept = if self.den() > 0 { buddy::DEN } else { usize::from(self.buddy.floats()) };
+        let fits = used + kept < self.size.1 && label.len() < self.rail && label.len() <= self.size.0;
+        fits.then(|| paint(DIM, &label))
+    }
+
     /// Menu items that fit, one every `step` rows below the first.
     fn menu_shown(&self) -> usize {
         (self.size.1.saturating_sub(1 + self.den()) / self.step).min(ITEMS.len())
@@ -519,12 +528,14 @@ impl Ui {
             }
         }
         self.rows.clear();
-        let floating = self.buddy.place(height, menu.len(), rail - 1);
+        let version = self.version_row(menu.len());
+        let floating = self.buddy.place(height - usize::from(version.is_some()), menu.len(), rail - 1);
         let mut out = String::new();
         for y in 0..height {
             // Nothing is written past the pane's edge: a long last line would scroll the screen and
             // every click would land one row off.
             let item = floating.iter().find(|(row, _)| *row == y + 1).map(|(_, text)| text).or_else(|| menu.get(y));
+            let item = item.or(version.as_ref().filter(|_| y + 1 == height));
             out += &format!("\x1b[{};1H{}\x1b[K", y + 1, item.map_or_else(String::new, |item| clip(item, width)));
             let Some(side) = &side else { continue };
             let entry = side.get(y);

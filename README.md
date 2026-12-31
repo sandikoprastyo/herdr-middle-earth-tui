@@ -220,7 +220,7 @@ Coming from the earlier TypeScript version: just run the installer. It removes t
 
 ## Updating
 
-Once a day the menu asks GitHub for the latest release. When there is a newer one, **↑ Update** shows at the top of the menu: click it, then **Update to v…** in Settings. The menu downloads `hme-tui.exe`, checks it against the release's `hme-tui.exe.sha256`, runs its `install` and reopens. Nothing is installed without that click, and an older release is never installed. If the download or the check fails, the installed version stays. **Check for update** in Settings looks at once.
+Once a day the menu asks GitHub for the latest release. When there is a newer one, **↑ Update** shows at the top of the menu: click it, then **Update to v…** in Settings. The menu downloads `hme-tui.exe`, checks it against the release's `hme-tui.exe.sha256`, runs its `install` and reopens. Nothing is installed without that click, and an older release is never installed. If the download or the check fails, the installed version stays. **Check for update** in Settings looks at once. The installed version shows at the foot of the menu where there is room for it.
 
 The download needs no sign-in, so it works only while the repository is public. It uses the `curl.exe` that comes with Windows.
 
