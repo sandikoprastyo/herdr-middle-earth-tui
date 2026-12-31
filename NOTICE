@@ -1,3 +1,6 @@
+This project's own code and artwork are under the MIT license in LICENSE. This
+file covers the parts that come from others, and the disclaimer below.
+
 The sidebar theme, the hero casting, the screen parsing, the backdrop image, the
 notification sounds, and the pixel sprites of Gandalf, Aragorn, Frodo, Sam, Legolas,
 Gimli, Sauron (and their rare editions) and of the Shire, Rivendell, Gondor, Rohan,
@@ -7,8 +10,8 @@ https://github.com/joaovitorwoliveira/herdr-middle-earth
 
 This is an unofficial, non-commercial fan project. The Lord of the Rings, its characters
 and place names belong to their respective rights holders (the Tolkien Estate and
-Middle-earth Enterprises), who have not endorsed it. The MIT license below covers the
-code and artwork of its authors only, not those names or characters.
+Middle-earth Enterprises), who have not endorsed it. The MIT licenses, in LICENSE and
+below, cover the code and artwork of their authors only, not those names or characters.
 
 hme-tui.exe is built with these Rust crates; their license texts are in
 THIRD-PARTY-LICENSES.txt:

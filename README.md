@@ -328,4 +328,6 @@ A pushed tag such as `v1.0.0` makes GitHub Actions build `hme-tui.exe` and publi
 - [herdr-middle-earth](https://github.com/joaovitorwoliveira/herdr-middle-earth) by joaovitorwoliveira, the original idea and the source of the assets listed in [NOTICE](NOTICE).
 - The Rust crates built into the program, listed in [NOTICE](NOTICE) with their licences in [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt).
 
+The code and artwork of this project are under the [MIT license](LICENSE). The parts that come from others keep their own licenses, given in [NOTICE](NOTICE).
+
 This is an unofficial, non-commercial fan project. The Lord of the Rings names and characters belong to their respective rights holders, who have not endorsed it.
