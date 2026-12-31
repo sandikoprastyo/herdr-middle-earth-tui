@@ -2,6 +2,16 @@
 
 What changed in each version of `hme-tui`, for the people who use it. Downloads are on the [Releases](https://github.com/sandikoprastyo/herdr-middle-earth-tui/releases) page.
 
+## 1.7.0 - 2027-01-01
+
+### Added
+
+- The buddy chat has a **Send to Gandalf** button: it hands the conversation to the running agent named `gandalf` to turn into a brief, so there is nothing to copy and paste. Nothing is sent until you click, and not while that agent is busy or waiting on you.
+
+### Fixed
+
+- Chatting with the buddy, and asking Gandalf from the Inbox, no longer make an extra agent show up in Herdr's sidebar while the answer is written.
+
 ## 1.6.5 - 2026-12-31
 
 ### Fixed
