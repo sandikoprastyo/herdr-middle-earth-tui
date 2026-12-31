@@ -494,7 +494,7 @@ mod tests {
 
     #[test]
     fn floats_only_where_the_menu_is_not() {
-        let said = "yakin, precious? kalau datanya kosong gimana? terus kalau servernya mati juga?";
+        let said = "yakin, deadline? kalau datanya kosong gimana? terus kalau servernya mati juga?";
         for height in 1..60 {
             let step = if height > 22 { 2 } else { 1 };
             let used = 1 + ((height - 1) / step).min(11) * step;
