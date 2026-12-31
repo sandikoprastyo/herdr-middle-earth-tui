@@ -94,6 +94,94 @@ pub fn output(command: &mut Command, input: &[u8], limit: Duration) -> std::io::
 }
 
 fn output_capped(command: &mut Command, input: &[u8], limit: Duration, cap: usize) -> std::io::Result<Output> {
+    collect(command, input, limit, cap, false)
+}
+
+/// The argument of the relay that only hands over to `APART_RUN` and exits.
+pub const APART: &str = "apart";
+/// The argument of the relay that runs the program.
+pub const APART_RUN: &str = "apart-run";
+/// Ends what `APART_RUN` writes to stderr once the program is over; its exit code stands before it,
+/// after `APART_CODE`.
+const APART_END: &[u8] = b":hme-apart\x1e";
+const APART_CODE: char = '\x1e';
+/// How long past the program's limit the relay, which enforces it, is waited for.
+const APART_GRACE: Duration = Duration::from_secs(10);
+
+/// Like `output`, but the program does not descend from this process. Herdr takes every agent CLI
+/// below a pane's own process for an agent in that pane and lists it in the sidebar. So a first
+/// relay of ours starts a second one and exits, which leaves the second, and the program under it,
+/// with no living parent to be traced through. Only the pipes still lead back here.
+pub fn output_apart(command: &Command, input: &[u8], limit: Duration) -> std::io::Result<Output> {
+    // The relay could only report this as text, and callers tell a missing program apart.
+    if !Path::new(command.get_program()).is_file() {
+        return Err(std::io::ErrorKind::NotFound.into());
+    }
+    let mut relay = Command::new(std::env::current_exe()?);
+    relay.arg(APART).arg(limit.as_millis().to_string()).arg(command.get_program()).args(command.get_args());
+    for (key, value) in command.get_envs() {
+        match value {
+            Some(value) => relay.env(key, value),
+            None => relay.env_remove(key),
+        };
+    }
+    if let Some(dir) = command.get_current_dir() {
+        relay.current_dir(dir);
+    }
+    collect(&mut relay, input, limit + APART_GRACE, PIPE_BYTES, true)
+}
+
+/// `hme-tui apart <limit> <program> <args>`: starts the second relay on our own pipes and leaves.
+pub fn apart(args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Result<()> {
+    Command::new(std::env::current_exe()?).arg(APART_RUN).arg(std::process::id().to_string()).args(args).spawn().map(drop)
+}
+
+/// `hme-tui apart-run <first relay> <limit> <program> <args>`.
+pub fn apart_run(mut args: impl Iterator<Item = std::ffi::OsString>) {
+    let mut number = || args.next().and_then(|a| a.to_str()?.parse::<u64>().ok());
+    let (Some(first), Some(limit), Some(program)) = (number(), number(), args.next()) else { std::process::exit(2) };
+    // Started while the first relay lives, the program could still be traced through it.
+    wait_for_exit(first as u32);
+    let code = match Command::new(program).args(args).spawn() {
+        Ok(mut child) => {
+            let job = job_of(&child);
+            let deadline = Instant::now() + Duration::from_millis(limit);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break status.code().unwrap_or(-1).to_string(),
+                    Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                    _ => {
+                        if let Some(job) = &job {
+                            // SAFETY: a job handle we own.
+                            unsafe { TerminateJobObject(job.as_raw_handle(), 1) };
+                        }
+                        let _ = child.kill();
+                        break "timeout".to_string();
+                    }
+                }
+            }
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            "1".to_string()
+        }
+    };
+    let mut stderr = std::io::stderr();
+    let _ = write!(stderr, "{APART_CODE}{code}");
+    let _ = stderr.write_all(APART_END);
+}
+
+/// Takes the relay's closing words off `stderr` and gives the program's exit code, or "timeout".
+fn take_code(stderr: &mut Vec<u8>) -> Option<String> {
+    let end = stderr.windows(APART_END.len()).rposition(|w| w == APART_END)?;
+    let start = stderr[..end].iter().rposition(|&b| b == APART_CODE as u8)?;
+    let code = String::from_utf8_lossy(&stderr[start + 1..end]).into_owned();
+    stderr.drain(start..end + APART_END.len());
+    Some(code)
+}
+
+/// `apart` says the child is only the first relay: the program is over when the second one says so.
+fn collect(command: &mut Command, input: &[u8], limit: Duration, cap: usize, apart: bool) -> std::io::Result<Output> {
     let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(CREATE_NO_WINDOW).spawn()?;
     let job = job_of(&child);
     let flooded = Arc::new(AtomicBool::new(false));
@@ -136,7 +224,7 @@ fn output_capped(command: &mut Command, input: &[u8], limit: Duration, cap: usiz
         let left = deadline.saturating_duration_since(Instant::now());
         if done.recv_timeout(left.min(Duration::from_millis(50))).is_ok() {
             open -= 1;
-        } else if !exited && child.try_wait()?.is_some() {
+        } else if !exited && if apart { read[1].lock().expect("pipe bytes").ends_with(APART_END) } else { child.try_wait()?.is_some() } {
             // A process it left running may hold the pipes for ever.
             (exited, deadline) = (true, Instant::now() + DRAIN);
         } else if Instant::now() >= deadline {
@@ -157,9 +245,41 @@ fn output_capped(command: &mut Command, input: &[u8], limit: Duration, cap: usiz
         std::thread::sleep(Duration::from_millis(1));
     }
     let status = child.wait()?;
-    let [stdout, stderr] = read.map(|bytes| String::from_utf8_lossy(&bytes.lock().expect("pipe bytes")).into_owned());
-    let ok = status.success() && !timed_out && !flooded.load(Ordering::Relaxed);
-    Ok(Output { ok, code: status.code().filter(|_| !timed_out), timed_out, stdout, stderr })
+    let [stdout, mut stderr] = read.map(|bytes| std::mem::take(&mut *bytes.lock().expect("pipe bytes")));
+    let mut code = status.code();
+    if apart {
+        let said = take_code(&mut stderr);
+        code = said.as_deref().and_then(|code| code.parse().ok());
+        // Nothing said and pipes still open: the second relay is stuck, and the job may hold it.
+        timed_out = said.as_deref() == Some("timeout") || (said.is_none() && open > 0);
+        if let Some(job) = job.as_ref().filter(|_| said.is_none() && open > 0) {
+            // SAFETY: a job handle we own.
+            unsafe { TerminateJobObject(job.as_raw_handle(), 1) };
+        }
+    }
+    let [stdout, stderr] = [stdout, stderr].map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    let ok = code == Some(0) && !timed_out && !flooded.load(Ordering::Relaxed);
+    Ok(Output { ok, code: code.filter(|_| !timed_out), timed_out, stdout, stderr })
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn OpenProcess(access: u32, inherit: i32, id: u32) -> RawHandle;
+    fn WaitForSingleObject(handle: RawHandle, milliseconds: u32) -> u32;
+}
+
+const SYNCHRONIZE: u32 = 0x0010_0000;
+
+/// Returns once process `id` is gone, or after a few seconds. One that cannot be opened is gone.
+fn wait_for_exit(id: u32) {
+    // SAFETY: the handle is owned from here.
+    unsafe {
+        let process = OpenProcess(SYNCHRONIZE, 0, id);
+        if !process.is_null() {
+            let process = OwnedHandle::from_raw_handle(process);
+            WaitForSingleObject(process.as_raw_handle(), 5000);
+        }
+    }
 }
 
 static FROM_STATUS_LINE: AtomicBool = AtomicBool::new(false);
@@ -473,6 +593,13 @@ mod tests {
         std::thread::sleep(Duration::from_secs(9));
         assert!(!marker.exists(), "the grandchild outlived the timeout");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn reads_and_removes_what_the_relay_says_last() {
+        let mut stderr = b"warning\x1e3:hme-apart\x1e".to_vec();
+        assert_eq!((take_code(&mut stderr).as_deref(), stderr.as_slice()), (Some("3"), &b"warning"[..]));
+        assert_eq!(take_code(&mut stderr), None);
     }
 
     #[test]

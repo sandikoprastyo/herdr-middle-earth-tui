@@ -87,7 +87,8 @@ fn program(name: &str) -> Command {
 
 fn run(command: &mut Command, input: &str, limit: Duration) -> Result<proc::Output, String> {
     let name = Path::new(command.get_program()).file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    proc::output(command, input.as_bytes(), limit).map_err(|error| match error.kind() {
+    // Apart from our pane, or Herdr lists the CLI as an agent for as long as it runs.
+    proc::output_apart(command, input.as_bytes(), limit).map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound => t!("error.notInstalled", command = name),
         _ => format!("{name}: {error}"),
     })

@@ -49,6 +49,13 @@ mod work;
 mod worker;
 
 fn main() {
+    // The relays of a brain call, before anything that reads files: see `proc::output_apart`.
+    let mut relay = std::env::args_os().skip(1);
+    match relay.next().as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some(proc::APART) => std::process::exit(i32::from(proc::apart(relay).is_err())),
+        Some(proc::APART_RUN) => return proc::apart_run(relay),
+        _ => {}
+    }
     text::reload();
     let mut args = std::env::args().skip(1);
     let result = match args.next().as_deref() {
