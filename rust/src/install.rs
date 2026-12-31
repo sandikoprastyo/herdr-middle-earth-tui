@@ -25,7 +25,7 @@ pub const EXE: &str = "hme-tui.exe";
 const OLD_EXE: &str = "menu.exe";
 const OMP_GANDALF: &str = include_str!("../../extras/omp/commands/gandalf.md");
 /// Faramir's research skill: the same file for every agent that reads skills.
-const RESEARCH_SKILL: &str = include_str!("../../extras/skills/faramir-research/SKILL.md");
+pub const RESEARCH_SKILL: &str = include_str!("../../extras/skills/faramir-research/SKILL.md");
 /// The slash commands and skills of extras/, each with its place under the user's profile folder.
 const COMMANDS: [(&str, &str); 10] = [
     (r".claude\commands\gandalf.md", include_str!("../../extras/claude/commands/gandalf.md")),

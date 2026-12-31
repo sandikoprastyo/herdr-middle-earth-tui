@@ -3,7 +3,8 @@
 //! `hme-tui gandalf|review|daily|eye <note>` are the background jobs that answer a note;
 //! `hme-tui tasks` lists the open tracker tasks and `hme-tui claude-status` is Claude Code's status line;
 //! `hme-tui report <json>` writes the note about a finished turn; `hme-tui doctor` checks the setup;
-//! `hme-tui install` and `hme-tui uninstall` set it all up or take it away.
+//! `hme-tui install` and `hme-tui uninstall` set it all up or take it away;
+//! `hme-tui faramir <kind>` starts the researcher with his tools and folders locked.
 #[macro_use]
 mod text;
 mod brain;
@@ -11,6 +12,7 @@ mod console;
 mod data;
 mod doctor;
 mod eye;
+mod faramir;
 mod fellowship;
 mod figcraft;
 mod font;
@@ -48,6 +50,7 @@ fn main() {
             _ => status::run(),
         },
         Some(command @ ("install" | "uninstall")) => install::run(command == "uninstall", args),
+        Some("faramir") => faramir::run(args),
         Some("tasks") => {
             tasks::print();
             Ok(())

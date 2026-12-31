@@ -68,7 +68,22 @@ Some features need a particular harness:
 
 Faramir works with the `faramir-research` skill, which the installer adds for all four: explore (what is new) or research (compare and recommend), from primary sources. Reports are also saved to `Research\` in your notes folder, which **Write daily** does not read.
 
-Faramir's limits are instructions only; the program does not enforce them. The skill tells him not to touch your code, run what he finds, send anything out or write anywhere but his report, but the agent keeps every tool and permission it was started with (`omp` approves all tools by default), and a hostile page or repository may talk it into breaking those rules. Do not let him read untrusted material where secrets or work you cannot lose are within reach.
+`/gandalf` starts Faramir with `hme-tui faramir <omp|claude|agy|opencode>`: in an empty folder of his own (`middle-earth\faramir`), without a shell, and with the limits each CLI can enforce. An agent you start or name `faramir` any other way has only the skill's instructions.
+
+| CLI | Commands | Writing | Reading files | Web pages |
+|---|---|---|---|---|
+| `claude` | refused | only `.md` in `Research\` and `.result.md` in the handoff folder | only those two folders and his own | any URL |
+| `omp` | refused | the same | the same | any URL |
+| `opencode` | refused | the same | the same, never `.env` | any URL |
+| `agy` | refused | there without asking; his own folder and `%TEMP%` refused; **anywhere else it asks you** | **not limited** | **cannot open pages, search only** |
+
+Not locked, in all four:
+
+- A URL can carry data out. He sees little (briefs, earlier reports), but what a brief says can leave in a request.
+- He can overwrite an earlier report or result file, since both are his to write.
+- Your own sign-ins stay in the CLI's process: the lock is the CLI's tool rules, not a Windows sandbox. An update to a CLI can change what they do; hooks, plugins and managed settings of yours still run.
+
+He cannot clone repositories any more; he reads their files over https. `claude` may ask once whether to trust his folder.
 
 The installer adds these commands; see [extras/](extras/) for what each one does.
 

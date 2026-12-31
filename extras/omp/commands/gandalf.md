@@ -43,7 +43,7 @@ One task, one character: the one the user names, else the one whose job fits the
 | `bilbo` | translation, i18n | edit text and locale files | change behaviour |
 | `merry` | environment and repo setup | install project dependencies, edit local config | change global or system settings without approval |
 | `arwen` | UI design (use the FigCraft MCP if available) | design, edit UI code | change logic behind the UI |
-| `faramir` | technology research (compare, recommend) and exploration (what is new), with the `faramir-research` skill | search and read the web, clone repos to a temp folder to read, write the report | edit project code, install or run what he finds, sign in anywhere, send anything out |
+| `faramir` | technology research (compare, recommend) and exploration (what is new), with the `faramir-research` skill | search and read the web, write the report | edit project code, install or run what he finds, sign in anywhere, send anything out |
 
 Models come from the user's settings (menu Settings): read `%APPDATA%\herdr\middle-earth\config.json` before picking. The light pair is `lightModel` and `lightEffort`, the heavy pair `heavyModel` and `heavyEffort`. Every character and a plain worker use the light pair. The heavy pair only for:
 - `elrond` on a heavy decision: a design or architecture choice that is hard to undo.
@@ -79,6 +79,9 @@ Show the task, the character and its model and effort (or "default") in a few li
 4. `herdr agent start <name> --kind <omp|claude|agy|opencode> --pane <pane_id> --timeout 90000 -- <flags>`, with the kind the user asked for, else your own, and the flags from the table above for the pair this task calls for. With no flags, leave out `--` too.
 
 If the new agent asks whether to trust the folder, do not answer: that is the user's decision. Tell them and wait.
+
+### Faramir
+Never start him with steps 1-4. Run `%APPDATA%\herdr\middle-earth\app\hme-tui.exe faramir <omp|claude|agy|opencode> --name <name> [--model <model>] [--effort <effort>]` (quote the path and expand `%APPDATA%` the way your shell does): it opens the tab in his own empty folder, starts him locked (no shell, writes only reports) and prints the `pane`. Leave out `--model` and `--effort` when the setting is empty, and both for `opencode`. Reuse a resting Faramir only if its `cwd` ends in `middle-earth\faramir`; any other was not locked. He cannot read the project: put what he needs to know in the brief, in public terms. `agy` started this way cannot open web pages, only search: pick `claude` or `omp` unless the user asks for it.
 
 ## 5. Draft the brief
 Only from what you actually know from this conversation and the repo; check paths before naming them. Unknowns go under "Open questions" instead of being guessed. Never include tokens, passwords or `.env` contents. With a character, add a Role section: who they are, their job, what they may and may not do (from the table). For `faramir` also name the mode (explore or research) and tell him to use the `faramir-research` skill. Sections: Goal, Context (decisions already made and why), Related files, Don't (always: no push, tag or release unless the user approved it, no destructive commands, no closing panes it did not create, no running `/gandalf` and no renaming agents), Done when (checkable), Report.
