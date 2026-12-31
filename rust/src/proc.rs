@@ -301,6 +301,20 @@ pub fn run_elevated(script: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
+
+    /// A busy machine can take longer to start PowerShell than `start_outside` allows, which says
+    /// nothing about what these tests check, so that one failure is tried again. Each try gets its
+    /// own shell: `start_outside` adds its arguments to the one it is given.
+    fn start_when_free(shell: impl Fn() -> Command, line: &str) -> std::io::Result<()> {
+        let until = Instant::now() + Duration::from_secs(120);
+        loop {
+            match start_outside(&mut shell(), line) {
+                Err(error) if error.to_string().ends_with("timed out") && Instant::now() < until => {}
+                result => return result,
+            }
+        }
+    }
 
     #[test]
     fn powershell_reads_a_quoted_path_as_plain_text() {
@@ -314,23 +328,31 @@ mod tests {
     fn starts_outside_with_our_environment_and_folder() {
         let dir = std::env::temp_dir().join(format!("hme-outside-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut shell = Command::new("powershell");
-        shell.env("HME_PROBE", "a b=c").current_dir(&dir);
-        // `set` writes every variable that begins with HME.
-        start_outside(&mut shell, r#"cmd /d /c set HME>seen.txt"#).unwrap();
-        let until = std::time::Instant::now() + Duration::from_secs(30);
+        let shell = || {
+            let mut shell = Command::new("powershell");
+            shell.env("HME_PROBE", "a b=c").current_dir(&dir);
+            shell
+        };
+        // `set` writes every variable that begins with HME. Renamed once written, so the file is
+        // never read half done.
+        start_when_free(shell, "cmd /d /c set HME>part.txt&ren part.txt seen.txt").unwrap();
+        let until = Instant::now() + Duration::from_secs(60);
         let mut text = String::new();
-        while text.is_empty() && std::time::Instant::now() < until {
+        while text.is_empty() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(100));
             text = std::fs::read_to_string(dir.join("seen.txt")).unwrap_or_default();
         }
         assert!(text.contains("HME_PROBE=a b=c") && !text.contains("HME_CMD"), "{text:?}");
-        std::fs::remove_dir_all(dir).unwrap();
+        // The folder is the background cmd's own until it has exited.
+        while let Err(error) = std::fs::remove_dir_all(&dir) {
+            assert!(Instant::now() < until, "{}: {error}", dir.display());
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     #[test]
     fn a_program_that_cannot_start_outside_is_an_error() {
-        let error = start_outside(&mut Command::new("powershell"), r"C:\no\such\program.exe").unwrap_err().to_string();
+        let error = start_when_free(|| Command::new("powershell"), r"C:\no\such\program.exe").unwrap_err().to_string();
         assert!(error.contains("returned 9"), "{error}");
     }
 

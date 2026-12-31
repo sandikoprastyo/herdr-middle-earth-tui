@@ -73,10 +73,11 @@ fn a_status_line_killed_halfway_asks_for_a_second_look_once() {
             r#"{{"result":{{"agents":[{{"pane_id":"w1:p1","terminal_id":"t1","workspace_id":"w1","agent":"omp","agent_status":"done","agent_session":{{"kind":"path","value":"{session}"}}}}]}}}}"#
         ),
     );
-    // Reading the pane hangs, which is where Herdr's time limit struck.
+    // Reading the pane hangs, which is where Herdr's time limit struck. It hangs until released,
+    // so the note has to come while it does, however slow the machine is.
     sandbox.write(
         "bin/herdr.cmd",
-        "@echo off\r\nif \"%1\"==\"agent\" type \"%~dp0..\\agents.json\"\r\nif \"%1\"==\"workspace\" echo {\"result\":{\"workspaces\":[]}}\r\nif \"%1 %2\"==\"pane read\" ping -n 6 127.0.0.1 >nul\r\n",
+        "@echo off\r\nif \"%1\"==\"agent\" type \"%~dp0..\\agents.json\"\r\nif \"%1\"==\"workspace\" echo {\"result\":{\"workspaces\":[]}}\r\nif not \"%1 %2\"==\"pane read\" exit /b\r\n:hang\r\nif exist \"%~dp0..\\release\" exit /b\r\nping -n 2 127.0.0.1 >nul\r\ngoto hang\r\n",
     );
     let data = sandbox.data();
     std::fs::write(data.join("config.json"), r#"{"secondEye":true,"notify":false,"autoReport":false}"#).unwrap();
@@ -87,7 +88,7 @@ fn a_status_line_killed_halfway_asks_for_a_second_look_once() {
 
     for run in 1..=2 {
         let mut child = sandbox.command(&["status"]).stdout(Stdio::null()).stderr(std::fs::File::create(sandbox.0.join("status.err")).unwrap()).spawn().unwrap();
-        let until = Instant::now() + Duration::from_secs(4);
+        let until = Instant::now() + Duration::from_secs(60);
         while sandbox.notes() == 0 && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -100,6 +101,7 @@ fn a_status_line_killed_halfway_asks_for_a_second_look_once() {
     let state = std::fs::read_to_string(data.join("state.json")).unwrap();
     assert!(state.contains(r#""status":"done""#), "{state}");
     // Let the stand-ins end so the sandbox can be removed.
+    sandbox.write("release", "");
     std::thread::sleep(Duration::from_secs(5));
 }
 
