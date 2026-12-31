@@ -173,9 +173,6 @@ impl Ui {
 
     pub(super) fn summary_lines(&self, width: usize) -> Vec<Line> {
         let Some(loaded) = &self.data.summary else { return vec![line(t!("summary.loading"), DIM)] };
-        if let Some(error) = &loaded.error {
-            return wrapped(error, width, BAD).collect();
-        }
         let Collected { waiting, created, tasks, work, pull } = &loaded.collected;
         let row = |text: String, style| line(clip(&format!("  {text}"), width), style);
         let go = |text: String, target: &'static str, style| link(clip(&format!("  {text}"), width), style, move |ui| ui.show(target));
@@ -183,7 +180,10 @@ impl Ui {
         let count = |status: &str| loaded.workers.iter().filter(|s| *s == status).count();
         let unread = self.inbox.iter().filter(|n| n.unread && n.attachments.is_empty()).count();
 
-        let mut out = vec![line(t!("summary.needsYou"), ACCENT)];
+        // Herdr not answering costs the worker counts only; the rest is still shown.
+        let mut out: Vec<Line> = loaded.error.iter().flat_map(|error| wrapped(error, width, BAD)).collect();
+        let answered = loaded.error.is_none();
+        out.push(line(t!("summary.needsYou"), ACCENT));
         match waiting {
             Err(fail) => out.extend(failed(fail)),
             Ok(Some(todos)) => {
@@ -193,7 +193,9 @@ impl Ui {
             Ok(None) => {}
         }
         out.push(go(t!("summary.unread", count = unread), "Inbox", if unread > 0 { WARN } else { DIM }));
-        out.push(go(t!("summary.blocked", count = count("blocked")), "Worker", if count("blocked") > 0 { BAD } else { DIM }));
+        if answered {
+            out.push(go(t!("summary.blocked", count = count("blocked")), "Worker", if count("blocked") > 0 { BAD } else { DIM }));
+        }
         out.push(gap());
 
         match tasks {
@@ -230,7 +232,9 @@ impl Ui {
 
         out.push(gap());
         out.push(line("WORKER", ACCENT));
-        out.push(go(t!("summary.workers", working = count("working"), idle = count("idle") + count("done")), "Worker", "0"));
+        if answered {
+            out.push(go(t!("summary.workers", working = count("working"), idle = count("idle") + count("done")), "Worker", "0"));
+        }
         if !loaded.usage.is_empty() {
             out.push(row(loaded.usage.clone(), DIM));
         }
@@ -430,6 +434,15 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_summary_without_herdr_still_shows_the_rest() {
+        let mut ui = Ui::new(std::sync::mpsc::channel().0, std::sync::mpsc::channel().0);
+        let collected = Collected { waiting: Ok(None), created: Ok(None), tasks: Ok(None), work: Vec::new(), pull: "PR" };
+        ui.data.summary = Some(Summary { collected, workers: Vec::new(), usage: "usage-line".into(), error: Some("herdr-down".into()) });
+        let shown: Vec<String> = ui.summary_lines(40).into_iter().map(|l| l.text).collect();
+        assert!(shown[0] == "herdr-down" && shown.iter().any(|l| l.contains("usage-line")) && shown.iter().any(|l| l.contains(t!("common.reload"))), "{shown:?}");
+    }
 
     #[test]
     fn a_late_merge_of_another_candidate_is_dropped() {

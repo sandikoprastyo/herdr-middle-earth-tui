@@ -95,6 +95,7 @@
   "daily.noteTitle": { "en": "Daily update {date}", "id": "Buat daily {date}" },
   "daily.me": { "en": "Me", "id": "Saya" },
 
+  "cli.unknown": { "en": "Unknown argument: {argument}. Commands: install, uninstall, doctor, tasks, status, wiki.", "id": "Argumen tidak dikenal: {argument}. Perintah: install, uninstall, doctor, tasks, status, wiki." },
   "setting.brokenConfig": { "en": "{file} cannot be read as JSON, so nothing was saved. Fix or delete it first.", "id": "{file} tidak terbaca sebagai JSON, jadi tidak ada yang disimpan. Perbaiki atau hapus dulu." },
   "changes.back": { "en": "‹ All changes", "id": "‹ Semua perubahan" },
   "changes.loadingDiff": { "en": "Loading diff…", "id": "Memuat diff…" },

@@ -97,9 +97,29 @@ pub fn dir() -> PathBuf {
     PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("herdr").join("middle-earth")
 }
 
+/// The text behind a UTF-16 byte order mark, which PowerShell 5's `>` and Notepad can write.
+fn utf16(bytes: &[u8]) -> Option<String> {
+    let (rest, unit): (_, fn([u8; 2]) -> u16) = match bytes {
+        [0xff, 0xfe, rest @ ..] => (rest, u16::from_le_bytes),
+        [0xfe, 0xff, rest @ ..] => (rest, u16::from_be_bytes),
+        _ => return None,
+    };
+    let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|pair| unit(*pair)).collect();
+    Some(String::from_utf16_lossy(&units))
+}
+
+/// A text file as it is meant: UTF-16 read as such, other bytes that are not UTF-8 marked.
+pub fn read_lossy(path: &std::path::Path) -> std::io::Result<String> {
+    let bytes = std::fs::read(path)?;
+    Ok(utf16(&bytes).unwrap_or_else(|| String::from_utf8(bytes).unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())))
+}
+
 pub fn read_json(path: &std::path::Path) -> Option<Value> {
+    let bytes = std::fs::read(path).ok()?;
+    // Not lossy: a settings file saved again must not have its letters replaced.
+    let text = utf16(&bytes).or_else(|| String::from_utf8(bytes).ok())?;
     // Notepad may start the file with a byte order mark.
-    serde_json::from_str(std::fs::read_to_string(path).ok()?.trim_start_matches('\u{feff}')).ok()
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
 }
 
 /// Writes beside the file and renames over it: a crash or a full disk leaves the old one.
@@ -231,7 +251,7 @@ pub fn env_file() -> PathBuf {
 pub fn secret(name: &str) -> Option<String> {
     [env_file(), home().join(".omp").join("agent").join(".env")]
         .iter()
-        .find_map(|file| env_value(name, &std::fs::read_to_string(file).ok()?))
+        .find_map(|file| env_value(name, &read_lossy(file).ok()?))
         .or_else(|| std::env::var(name).ok())
 }
 
@@ -262,6 +282,16 @@ mod tests {
         assert_eq!(env_value("QUOTED", text).as_deref(), Some("abc"));
         assert_eq!(env_value("A", "\u{feff}A=1").as_deref(), Some("1"));
         assert_eq!(env_value("A", "A=\r\nB=2"), None);
+    }
+
+    #[test]
+    fn utf16_files_are_read() {
+        let file = std::env::temp_dir().join(format!("hme-utf16-{}", std::process::id()));
+        let bytes: Vec<u8> = "\u{feff}{\"a\":\"é\"}".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        std::fs::write(&file, bytes).unwrap();
+        assert_eq!(read_json(&file).unwrap()["a"], "é");
+        assert_eq!(read_lossy(&file).unwrap(), "{\"a\":\"é\"}");
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]

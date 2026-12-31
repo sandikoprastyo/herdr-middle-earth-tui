@@ -119,7 +119,8 @@ fn drop_older(file: &Path, newest: &Path) {
     for path in beside.into_iter().flatten().flatten().map(|e| e.path()) {
         let ours = path
             .file_name()
-            .and_then(|n| n.to_string_lossy().strip_prefix(&prefix).map(|stamp| !stamp.is_empty() && stamp.bytes().all(|b| b.is_ascii_digit())))
+            // Ours carry the time in milliseconds; a date the user typed is shorter.
+            .and_then(|n| n.to_string_lossy().strip_prefix(&prefix).map(|stamp| stamp.len() == 13 && stamp.bytes().all(|b| b.is_ascii_digit())))
             == Some(true);
         if ours && path != newest {
             let _ = std::fs::remove_file(path);
@@ -182,12 +183,15 @@ mod tests {
         std::fs::write(&places.omp, r#"{"mcpServers":{"mine":{"command":"x"}},"disabledServers":["y"]}"#).unwrap();
         assert_eq!(places.registered("omp"), Some(false));
         // An older copy goes when a new one is made; a file that is not ours stays.
-        let (older, theirs) = (places.omp.with_file_name("mcp.json.bak-1"), places.omp.with_file_name("mcp.json.bak-mine"));
-        std::fs::write(&older, "token").unwrap();
-        std::fs::write(&theirs, "token").unwrap();
+        let (older, theirs) = (places.omp.with_file_name("mcp.json.bak-1000000000000"), places.omp.with_file_name("mcp.json.bak-mine"));
+        let dated = places.omp.with_file_name("mcp.json.bak-20260101");
+        for file in [&older, &theirs, &dated] {
+            std::fs::write(file, "token").unwrap();
+        }
         let copies = register("omp", &places, cli, &folder, none).unwrap();
-        assert!(copies.len() == 1 && copies[0].exists() && !older.exists() && theirs.exists());
+        assert!(copies.len() == 1 && copies[0].exists() && !older.exists() && theirs.exists() && dated.exists());
         std::fs::remove_file(theirs).unwrap();
+        std::fs::remove_file(dated).unwrap();
         let written = data::read_json(&places.omp).unwrap();
         assert_eq!((written["mcpServers"]["mine"]["command"].as_str(), written["disabledServers"][0].as_str()), (Some("x"), Some("y")));
         assert_eq!(written["mcpServers"][NAME]["args"][0], "mcp");

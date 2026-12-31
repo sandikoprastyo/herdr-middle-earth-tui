@@ -8,7 +8,7 @@ mod settings;
 
 use crate::herdr::{self, layout_of, list, text};
 use crate::text::{self, index};
-use crate::width::{cut as clip, wrap};
+use crate::width::{cut as clip, unpainted, wrap};
 use crate::{console, data, music, notes, proc};
 use serde_json::json;
 use std::collections::{HashMap, VecDeque};
@@ -341,9 +341,9 @@ impl Ui {
 
     /// Forgets everything the previous view held.
     fn reset_view(&mut self) {
-        // The item being opened stays in sight.
+        // The item being opened stays in sight. Not `clamp`: a pane one row high shows none.
         if let Some(item) = self.active {
-            self.menu_top = self.menu_top.clamp((item + 1).saturating_sub(self.menu_shown()), item);
+            self.menu_top = self.menu_top.max((item + 1).saturating_sub(self.menu_shown())).min(item);
         }
         self.scroll = 0;
         self.input = None;
@@ -462,7 +462,8 @@ impl Ui {
             }
             let body = entry
                 .filter(|e| !e.text.is_empty())
-                .map_or(String::new(), |e| paint(if e.style.is_empty() { "0" } else { e.style }, &clip(&e.text, width - FOLDED - 2)));
+                // A file name, title or diff line may carry escapes of its own.
+                .map_or(String::new(), |e| paint(if e.style.is_empty() { "0" } else { e.style }, &clip(&unpainted(&e.text), width - FOLDED - 2)));
             out += &format!("\x1b[{};{FOLDED}H{} {body}", y + 1, paint(DIM, "│"));
         }
         console::write(&out);
@@ -507,46 +508,58 @@ impl Ui {
     }
 
     fn typed(&mut self, chunk: &str) {
-        let Some(input) = &mut self.input else { return };
-        // A long paste arrives in pieces: collect it until its end marker.
-        if let Some(rest) = chunk.strip_prefix("\x1b[200~") {
-            self.paste = Some(rest.into());
-        } else if let Some(paste) = &mut self.paste {
-            paste.push_str(chunk);
+        if self.input.is_none() {
+            return;
         }
-        if let Some(paste) = &self.paste {
-            let Some((body, _)) = paste.split_once("\x1b[201~") else { return };
-            input.text += &body.replace("\r\n", "\n").replace('\r', "\n");
-            self.paste = None;
-        } else if chunk == "\x1b" {
-            self.scroll = input.back;
-            self.input = None;
-        } else if chunk == "\r" {
-            let value = input.text.trim().to_string();
-            if value.is_empty() {
-                return;
-            }
-            let submit = input.submit.clone();
-            self.scroll = input.back;
-            (self.input, self.notice) = (None, None);
-            submit(self, &value);
-            self.refresh_inbox();
-        } else if !chunk.starts_with('\x1b') {
-            // Held or fast keys arrive batched, so apply them one at a time.
-            for c in chunk.chars() {
-                if c == '\x7f' || c == '\x08' {
-                    input.text.pop();
-                } else if c >= ' ' {
-                    input.text.push(c);
-                }
-            }
-        }
+        self.feed(chunk);
         // Only while a box is open is the panel held at the bottom.
         if self.input.is_some() {
             self.scroll = usize::MAX;
         }
         self.draw();
         self.release();
+    }
+
+    /// Applies one read of the console to the box. Held or fast keys arrive batched, Enter among
+    /// them when the menu was busy, so they are taken one at a time.
+    fn feed(&mut self, chunk: &str) {
+        let mut rest = chunk;
+        while !rest.is_empty() {
+            let Some(input) = &mut self.input else { return };
+            // A long paste arrives in pieces: collect it until its end marker.
+            if let Some(paste) = &mut self.paste {
+                paste.push_str(rest);
+                let Some(end) = paste.find("\x1b[201~") else { return };
+                input.text += &paste[..end].replace("\r\n", "\n").replace('\r', "\n");
+                let after = paste.split_off(end + "\x1b[201~".len());
+                self.paste = None;
+                return self.feed(&after);
+            }
+            let Some(key) = console::keys(rest).next() else { return };
+            rest = &rest[key.len()..];
+            match key {
+                "\x1b[200~" => self.paste = Some(String::new()),
+                "\x1b" => {
+                    self.scroll = input.back;
+                    self.input = None;
+                }
+                "\r" => {
+                    let value = input.text.trim().to_string();
+                    if !value.is_empty() {
+                        let submit = input.submit.clone();
+                        self.scroll = input.back;
+                        (self.input, self.notice) = (None, None);
+                        submit(self, &value);
+                        self.refresh_inbox();
+                    }
+                }
+                "\x7f" | "\x08" => {
+                    input.text.pop();
+                }
+                // Arrows, function keys and other control characters type nothing.
+                key => input.text.extend(key.chars().next().filter(|c| *c >= ' ')),
+            }
+        }
     }
 
     /// Mouse reports are SGR: ESC [ < button ; x ; y (M press | m release). The rest is typing.
@@ -701,6 +714,35 @@ mod tests {
         assert_eq!(ui.menu_top, 3);
         ui.input("\x1b[<64;3;3M");
         assert_eq!(ui.menu_top, 2);
+    }
+
+    #[test]
+    fn keys_read_together_are_each_applied() {
+        use std::{cell::RefCell, rc::Rc};
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let mut ui = Ui::new(channel().0, channel().0);
+        let ask = |ui: &mut Ui| {
+            let sent = sent.clone();
+            ui.start_input("label", "", move |_, text| sent.borrow_mut().push(text.to_string()));
+        };
+        ask(&mut ui);
+        ui.input("abd\x7fc\x1bOP\x1b[A\r");
+        ask(&mut ui);
+        ui.input("\x1b[200~one\r\ntwo\x1b[20");
+        ui.input("1~!\r");
+        assert_eq!(*sent.borrow(), ["abc", "one\ntwo!"]);
+        ask(&mut ui);
+        ui.input("x\x1b");
+        assert!(ui.input.is_none());
+    }
+
+    #[test]
+    fn a_pane_one_row_high_does_not_panic() {
+        let mut ui = Ui::new(channel().0, channel().0);
+        ui.size = (18, 1);
+        ui.active = Some(3);
+        ui.reset_view();
+        assert!(ui.menu_top <= 3);
     }
 
     #[test]

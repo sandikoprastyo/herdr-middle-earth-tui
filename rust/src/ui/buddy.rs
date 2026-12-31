@@ -6,7 +6,7 @@ use crate::brain::Brain;
 use crate::data::{self, Config};
 use crate::text::{at, fill};
 use crate::time;
-use crate::width::cells;
+use crate::width::{cells, unpainted};
 use serde_json::{Value, json};
 
 /// The config values, and the names people see; Sméagol first, as the default.
@@ -96,6 +96,9 @@ fn float(height: usize, used: usize, face: &str, said: Option<&str>, frame: usiz
         let space = " ".repeat(WIDTH.saturating_sub(cells(&text)));
         format!("{}{space}", paint(style, &text))
     };
+    // The remark is the model's words.
+    let said = said.map(unpainted);
+    let said = said.as_deref();
     let free = height.saturating_sub(used);
     if free < 2 {
         // One line: the icon, then the remark.

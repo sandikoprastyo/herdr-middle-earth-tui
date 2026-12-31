@@ -83,6 +83,9 @@ fn typed(line: &[Cell], keep: impl Fn(&Cell) -> bool) -> String {
     text.split("    ").next().unwrap_or("").trim().to_string()
 }
 
+/// The most blanks a continuation line of a draft starts with.
+const INDENT: usize = 24;
+
 /// The lines of the input box and how to read its first, for the programs whose box is known.
 fn input_box(program: &str, lines: &[Vec<Cell>]) -> Option<Vec<String>> {
     match program {
@@ -96,7 +99,11 @@ fn input_box(program: &str, lines: &[Vec<Cell>]) -> Option<Vec<String>> {
             }
             // agy paints its placeholder; what I type keeps the terminal's own color.
             let keep = move |c: &Cell| !c.faint && !(program == "agy" && c.colored);
-            let rest = lines[from + 2..to].iter().map(|l| typed(l, keep));
+            // An indented line of a draft is still typing; only one far to the right is a mascot.
+            let rest = lines[from + 2..to].iter().map(|l| {
+                let inner = l.trim_ascii_cells();
+                typed(if l.len() - inner.len() <= INDENT { inner } else { l }, keep)
+            });
             Some(std::iter::once(typed(first.get(1..).unwrap_or_default().trim_ascii_cells(), keep)).chain(rest).collect())
         }
         // From the last "╰─ " down; further lines are indented under it.
@@ -162,6 +169,10 @@ mod tests {
         assert_eq!(unsent("claude", &boxed(">\u{a0}[Pasted text #1 +2 lines]")), Some("[Pasted text #1 +2 lines]".into()));
     }
 
+    #[test]
+    fn an_indented_draft_under_an_empty_first_line_counts() {
+        assert_eq!(unsent("claude", &boxed(">\u{a0}\x1b[0m\r\n      indented")), Some("indented".into()));
+    }
     #[test]
     fn agy_typing_counts_but_its_painted_placeholder_does_not() {
         let empty = "\x1b[0m\x1b[38;2;122;162;247m> \x1b[0m\x1b[38;2;126;134;173mAuto mode: edits & safe commands auto-approved\x1b[0m";

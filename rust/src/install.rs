@@ -413,23 +413,51 @@ fn old_command() -> Regex {
     Regex::new(r"(?i)\bnode(\.exe)?\b.*middle-earth").expect("pattern")
 }
 
-/// How many more brackets `line` opens than it closes, outside strings and comments.
-fn brackets(line: &str) -> i32 {
-    let (mut depth, mut quote, mut escaped) = (0, None, false);
-    for c in line.chars() {
-        match (quote, c) {
-            _ if escaped => escaped = false,
-            (Some('"'), '\\') => escaped = true,
-            (Some(open), _) if c == open => quote = None,
-            (Some(_), _) => {}
-            (None, '"' | '\'') => quote = Some(c),
-            (None, '#') => break,
-            (None, '[') => depth += 1,
-            (None, ']') => depth -= 1,
-            _ => {}
+/// What the lines so far leave open: arrays, and a string written over several lines.
+#[derive(Default)]
+struct Open {
+    depth: i32,
+    /// The quote that ends the string we are in.
+    quote: Option<&'static str>,
+}
+
+impl Open {
+    fn nothing(&self) -> bool {
+        self.depth == 0 && self.quote.is_none()
+    }
+
+    fn scan(&mut self, line: &str) {
+        let mut rest = line;
+        while let Some(c) = rest.chars().next() {
+            let mut length = c.len_utf8();
+            match self.quote {
+                // Only strings in double quotes have escapes.
+                Some(quote) if c == '\\' && quote.starts_with('"') => length += rest[1..].chars().next().map_or(0, char::len_utf8),
+                Some(quote) if rest.starts_with(quote) => {
+                    // A long string may end in quotes of its own, written just before the closing three.
+                    length = if quote.len() == 3 { rest.len() - rest.trim_start_matches(c).len() } else { 1 };
+                    self.quote = None;
+                }
+                Some(_) => {}
+                None => match c {
+                    '"' | '\'' => {
+                        let long = if c == '"' { "\"\"\"" } else { "'''" };
+                        let quote = if rest.starts_with(long) { long } else { &long[..1] };
+                        (self.quote, length) = (Some(quote), quote.len());
+                    }
+                    '#' => break,
+                    '[' => self.depth += 1,
+                    ']' => self.depth -= 1,
+                    _ => {}
+                },
+            }
+            rest = &rest[length..];
+        }
+        self.depth = self.depth.max(0);
+        if self.quote.is_some_and(|quote| quote.len() == 1) {
+            self.quote = None;
         }
     }
-    depth
 }
 
 /// config.toml split into what stands above the first table and the tables that are not ours.
@@ -440,10 +468,15 @@ fn others(current: &str) -> (String, Vec<String>) {
     let key = Regex::new(KEY).expect("pattern");
     let mut preamble = String::new();
     let mut blocks: Vec<(String, String)> = Vec::new();
-    // Inside an array written over several lines, a line in brackets is a value.
-    let mut open = 0;
+    // `ui.x = …` above the first table is a key of `[ui]` too: left there beside ours, the file
+    // would define the table twice.
+    let dotted = Regex::new(r#"^\s*(ui|theme|"ui"|"theme"|'ui'|'theme')\s*[.=]"#).expect("pattern");
+    // Inside an array or a string written over several lines, a line in brackets is a value.
+    let mut open = Open::default();
+    let mut dropping = false;
     for line in current.lines() {
-        if let Some(found) = header.captures(line).filter(|_| open == 0) {
+        let top = open.nothing();
+        if let Some(found) = header.captures(line).filter(|_| top) {
             let name: Vec<&str> = key
                 .find_iter(&found[1])
                 .map(|k| k.as_str())
@@ -452,10 +485,13 @@ fn others(current: &str) -> (String, Vec<String>) {
                 .collect();
             blocks.push((name.join("."), String::new()));
         } else {
-            open = (open + brackets(line)).max(0);
+            if top {
+                dropping = blocks.is_empty() && dotted.is_match(line);
+            }
+            open.scan(line);
         }
         // Our own heading comment goes with our tables.
-        if line.starts_with("# Middle-earth") {
+        if (dropping && blocks.is_empty()) || (top && line.starts_with("# Middle-earth")) {
             continue;
         }
         let block = blocks.last_mut().map_or(&mut preamble, |b| &mut b.1);
@@ -887,6 +923,20 @@ mod tests {
         // Our own tables however written, and a bracketed line inside an array, are still ours.
         let next = themed("[ \"ui\" ]\nx = [\n  [\"inner\"]\n]\ny = 2\n");
         assert!(!next.contains("inner") && !next.contains("y = 2"), "{next}");
+    }
+
+    #[test]
+    fn dotted_keys_of_our_tables_go_and_long_strings_stay() {
+        let next = themed("ui.sidebar_width = 30\n\"theme\" . name = \"x\"\nui.tab_bar_right = [\n  \"mine\",\n]\nmine = 1\n");
+        for gone in ["ui.sidebar_width", "ui.tab_bar_right", "\"mine\",", "\"x\""] {
+            assert!(!next.contains(gone), "{gone}: {next}");
+        }
+        assert!(next.contains("mine = 1"), "{next}");
+        for quote in ["\"\"\"", "'''"] {
+            let kept = format!("[[keys.command]]\ncommand = {quote}\n[theme]\n# Middle-earth\nkeep-this-line\n{quote}");
+            let next = themed(&format!("{kept}\n\n[ui]\nx = 1\n"));
+            assert!(next.contains(&kept) && !next.contains("x = 1"), "{next}");
+        }
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! The few Windows console calls the menu needs: VT input, VT output and the size.
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU16, Ordering};
 
 type Handle = *mut c_void;
 
@@ -128,22 +129,72 @@ pub fn write(text: &str) {
     }
 }
 
+/// The length of the key that starts with Esc: a sequence, or Alt and a character.
+fn escaped(chunk: &str) -> Option<usize> {
+    let rest = chunk.strip_prefix('\x1b')?;
+    if let Some(end) = rest.strip_prefix('[').and_then(|body| body.find(|c: char| c.is_ascii_alphabetic() || c == '~')) {
+        return Some(end + 3);
+    }
+    let next = rest.chars().next().filter(|c| *c != '\x1b')?;
+    // F1 to F4 arrive as Esc O and a letter.
+    let last = (next == 'O').then(|| rest[1..].chars().next()).flatten();
+    Some(1 + next.len_utf8() + last.map_or(0, char::len_utf8))
+}
+
 /// The keys in one read of the console: a sequence such as an arrow or Page Down is one key,
 /// anything else one character.
 pub fn keys(mut chunk: &str) -> impl Iterator<Item = &str> {
     std::iter::from_fn(move || {
         let first = chunk.chars().next()?;
-        let sequence = chunk.strip_prefix("\x1b[").and_then(|rest| rest.find(|c: char| c.is_ascii_alphabetic() || c == '~'));
-        let (key, rest) = chunk.split_at(sequence.map_or(first.len_utf8(), |end| end + 3));
+        let (key, rest) = chunk.split_at(escaped(chunk).unwrap_or(first.len_utf8()));
         chunk = rest;
         Some(key)
     })
 }
 
+/// Parts `units` from the half of a surrogate pair at their end, which waits for the next read.
+fn whole(units: &[u16]) -> (&[u16], u16) {
+    match units {
+        [rest @ .., high @ 0xd800..=0xdbff] => (rest, *high),
+        _ => (units, 0),
+    }
+}
+
 /// Blocks until input arrives; `None` once the console is gone.
 pub fn read() -> Option<String> {
-    let mut buffer = [0u16; 512];
-    let mut len = 0;
-    let ok = unsafe { ReadConsoleW(GetStdHandle(STDIN), buffer.as_mut_ptr(), buffer.len() as u32, &mut len, std::ptr::null()) };
-    (ok != 0 && len > 0).then(|| String::from_utf16_lossy(&buffer[..len as usize]))
+    static HELD: AtomicU16 = AtomicU16::new(0);
+    loop {
+        let mut buffer = [0u16; 513];
+        buffer[0] = HELD.swap(0, Ordering::Relaxed);
+        let start = usize::from(buffer[0] != 0);
+        let mut len = 0;
+        let ok = unsafe { ReadConsoleW(GetStdHandle(STDIN), buffer[start..].as_mut_ptr(), 512, &mut len, std::ptr::null()) };
+        if ok == 0 || len == 0 {
+            return None;
+        }
+        let (units, held) = whole(&buffer[..start + len as usize]);
+        HELD.store(held, Ordering::Relaxed);
+        if !units.is_empty() {
+            return Some(String::from_utf16_lossy(units));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_emoji_split_between_reads_stays_whole() {
+        let units: Vec<u16> = "a🚀".encode_utf16().collect();
+        let (first, held) = whole(&units[..2]);
+        assert_eq!((String::from_utf16_lossy(first).as_str(), held), ("a", units[1]));
+        assert_eq!(whole(&[held, units[2]]), (&units[1..], 0));
+    }
+
+    #[test]
+    fn function_and_alt_keys_are_not_a_lone_escape() {
+        let split = |chunk| keys(chunk).collect::<Vec<_>>();
+        assert_eq!(split("\x1bOPx\x1bq\x1b\x1b[A\x1b"), ["\x1bOP", "x", "\x1bq", "\x1b", "\x1b[A", "\x1b"]);
+    }
 }

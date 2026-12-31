@@ -81,7 +81,7 @@ pub fn git_command(repo: &str, args: &[&str]) -> Command {
     };
     command.args(&args[..=at]);
     if matches!(verb, "diff" | "log") {
-        command.args(["--no-ext-diff", "--no-textconv"]);
+        command.args(["--no-ext-diff", "--no-textconv", "--no-color"]);
     }
     // Looking inside a submodule runs git there, under settings nothing here has read.
     if matches!(verb, "status" | "diff") {
@@ -347,7 +347,8 @@ fn repo_today(repo: &str) -> Result<Today, String> {
     let branch = git(repo, &["branch", "--show-current"])?;
     let mut log = String::new();
     if !authors.is_empty() {
-        let mut args = vec!["log", "--all", "--no-merges", "--since=midnight"];
+        // A stash is kept as commits of its own, which are not work done.
+        let mut args = vec!["log", "--exclude=refs/stash", "--all", "--no-merges", "--since=midnight"];
         args.extend(authors.iter().map(String::as_str));
         args.push("--pretty=%s");
         log = git(repo, &args)?;
@@ -651,6 +652,15 @@ mod tests {
     fn a_ticket_key_matches_whole_numbers() {
         assert!(mentions("SCRUM-1 LOGIN.MD", "SCRUM-1") && mentions("SCRUM-12/SCRUM-1.MD", "SCRUM-1"));
         assert!(!mentions("SCRUM-12.MD", "SCRUM-1"));
+    }
+
+    #[test]
+    fn a_stash_is_not_a_commit_of_today() {
+        let (dir, path) = repo("stash", &[("a.txt", "one\n")]);
+        std::fs::write(dir.join("a.txt"), "wip\n").unwrap();
+        setup(&path, &["stash"]);
+        assert_eq!(repo_today(&path).unwrap().commits, ["first"]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -176,8 +176,7 @@ pub fn run(job: &str) -> Result<(), String> {
         return Ok(());
     }
     // Signed as Gandalf, so it counts as unread and can be answered.
-    let file = notes::dir().join(format!("{}.md", crate::time::file_stamp(crate::time::now_ms())));
-    std::fs::create_dir_all(notes::dir()).map_err(|e| e.to_string())?;
+    let file = notes::new_file().map_err(|e| e.to_string())?;
     notes::append(&file, "Gandalf", &body)
 }
 

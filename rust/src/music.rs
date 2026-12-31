@@ -38,9 +38,16 @@ pub struct State {
 }
 
 fn stored() -> Value {
+    stored_in(&state_file())
+}
+
+fn stored_in(file: &Path) -> Value {
     let mut state = json!({ "on": true, "track": "santai.wav", "volume": 40 });
-    if let Some(Value::Object(saved)) = data::read_json(&state_file()) {
-        state.as_object_mut().expect("object").extend(saved);
+    match data::read_json(file) {
+        Some(Value::Object(saved)) => state.as_object_mut().expect("object").extend(saved),
+        // A file that can't be read may have said "off": no music until it is fixed.
+        _ if file.exists() => state["on"] = json!(false),
+        _ => {}
     }
     state
 }
@@ -88,13 +95,21 @@ pub fn start() -> Result<(), String> {
 
 /// Changes the given fields of music.json.
 pub fn set(patch: Value) -> Result<(), String> {
-    let mut state = stored();
+    let _ = std::fs::create_dir_all(data::dir());
+    set_in(&state_file(), patch)?;
+    start()
+}
+
+fn set_in(file: &Path, patch: Value) -> Result<(), String> {
+    // Writing over a file that does not parse would drop the chosen song.
+    if file.exists() && !data::read_json(file).is_some_and(|v| v.is_object()) {
+        return Err(t!("setting.brokenConfig", file = file.display()));
+    }
+    let mut state = stored_in(file);
     if let (Some(state), Value::Object(patch)) = (state.as_object_mut(), patch) {
         state.extend(patch);
     }
-    let _ = std::fs::create_dir_all(data::dir());
-    let _ = std::fs::write(state_file(), state.to_string());
-    start()
+    data::write_atomic(file, state.to_string()).map_err(|e| format!("music.json: {e}"))
 }
 
 fn is_song(path: &Path) -> bool {
@@ -149,4 +164,20 @@ pub fn open_folder() -> Result<(), String> {
     // Explorer opens Documents instead of a folder that is not there.
     std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
     proc::launch("explorer.exe", &[&dir().to_string_lossy()])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_broken_music_file_is_left_alone() {
+        let file = std::env::temp_dir().join(format!("hme-music-{}.json", std::process::id()));
+        let mine = r#"{ "on": false, "track": "mine.mp3", }"#;
+        std::fs::write(&file, mine).unwrap();
+        assert!(set_in(&file, json!({ "volume": 50 })).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), mine);
+        assert_eq!(stored_in(&file)["on"], false);
+        std::fs::remove_file(file).unwrap();
+    }
 }

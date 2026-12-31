@@ -6,9 +6,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// How long the pipes of a program that has exited are still read.
+const DRAIN: Duration = Duration::from_millis(500);
 const DETACHED_PROCESS: u32 = 0x0008;
 const NEW_PROCESS_GROUP: u32 = 0x0200;
 
@@ -72,31 +75,41 @@ pub fn output(command: &mut Command, input: &[u8], limit: Duration) -> std::io::
     let mut pipes: [Option<Box<dyn Read + Send>>; 2] = [None, None];
     pipes[0] = child.stdout.take().map(|p| Box::new(p) as _);
     pipes[1] = child.stderr.take().map(|p| Box::new(p) as _);
-    for (which, pipe) in pipes.into_iter().enumerate() {
-        let send = send.clone();
+    // Collected as it arrives: what was said is kept even when the pipe never closes.
+    let read = pipes.map(|pipe| {
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let (into, send) = (bytes.clone(), send.clone());
         std::thread::spawn(move || {
-            let mut bytes = Vec::new();
+            let mut chunk = [0; 8192];
             if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut bytes);
+                while let Ok(n @ 1..) = pipe.read(&mut chunk) {
+                    into.lock().expect("pipe bytes").extend_from_slice(&chunk[..n]);
+                }
             }
-            let _ = send.send((which, String::from_utf8_lossy(&bytes).into_owned()));
+            let _ = send.send(());
         });
-    }
-    let mut out = Output { ok: false, timed_out: false, stdout: String::new(), stderr: String::new() };
-    let deadline = std::time::Instant::now() + limit;
-    for _ in 0..2 {
-        match done.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
-            Ok((0, text)) => out.stdout = text,
-            Ok((_, text)) => out.stderr = text,
-            Err(_) => {
-                out.timed_out = true;
+        bytes
+    });
+    let mut open = read.len();
+    let (mut exited, mut timed_out) = (false, false);
+    let mut deadline = Instant::now() + limit;
+    while open > 0 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if done.recv_timeout(left.min(Duration::from_millis(50))).is_ok() {
+            open -= 1;
+        } else if !exited && child.try_wait()?.is_some() {
+            // A process it left running may hold the pipes for ever.
+            (exited, deadline) = (true, Instant::now() + DRAIN);
+        } else if Instant::now() >= deadline {
+            if !exited {
+                timed_out = true;
                 let _ = child.kill();
-                break;
             }
+            break;
         }
     }
-    out.ok = child.wait()?.success() && !out.timed_out;
-    Ok(out)
+    let [stdout, stderr] = read.map(|bytes| String::from_utf8_lossy(&bytes.lock().expect("pipe bytes")).into_owned());
+    Ok(Output { ok: child.wait()?.success() && !timed_out, timed_out, stdout, stderr })
 }
 
 static FROM_STATUS_LINE: AtomicBool = AtomicBool::new(false);
@@ -372,6 +385,16 @@ mod tests {
         let out = output(Command::new(shim).arg("ok"), b"", Duration::from_secs(30)).unwrap();
         assert_eq!(out.stdout.trim(), "ran ok");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_program_that_exits_keeps_its_answer_though_its_child_holds_the_pipe() {
+        let script = std::env::temp_dir().join(format!("hme-pipe-{}.cmd", std::process::id()));
+        // The ping outlasts the limit, so waiting for the pipe to close would time out.
+        std::fs::write(&script, "@echo off\r\necho the-answer\r\nstart \"\" /b ping -n 30 127.0.0.1\r\nexit /b 0\r\n").unwrap();
+        let out = output(&mut Command::new(&script), b"", Duration::from_secs(20)).unwrap();
+        assert!(out.ok && !out.timed_out && out.stdout.contains("the-answer"), "{}", out.stdout);
+        let _ = std::fs::remove_file(script);
     }
 
     #[test]

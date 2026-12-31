@@ -30,7 +30,7 @@ pub fn api(args: &[&str]) -> Result<Value, String> {
 /// One request over the pipe; `cli` is the same call as arguments, used when there is no pipe.
 pub fn call(method: &str, params: Value, cli: &[&str]) -> Result<Value, String> {
     match std::env::var("HERDR_SOCKET_PATH").ok().and_then(|path| connect(&path)) {
-        Some(pipe) => request(pipe, method, params),
+        Some(pipe) => request(pipe, method, params, LIMIT),
         None => api(cli),
     }
 }
@@ -48,11 +48,16 @@ fn connect(path: &str) -> Option<std::fs::File> {
     None
 }
 
-fn request(mut pipe: std::fs::File, method: &str, params: Value) -> Result<Value, String> {
+fn request(mut pipe: std::fs::File, method: &str, params: Value, limit: Duration) -> Result<Value, String> {
     let line = format!("{}\n", json!({ "id": "middle-earth", "method": method, "params": params }));
-    pipe.write_all(line.as_bytes()).map_err(|e| format!("herdr {method}: {e}"))?;
-    let mut reply = String::new();
-    BufReader::new(pipe).read_line(&mut reply).map_err(|e| format!("herdr {method}: {e}"))?;
+    // A pipe read takes no time limit, so it waits on a thread of its own.
+    let (send, got) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reply = String::new();
+        let done = pipe.write_all(line.as_bytes()).and_then(|()| BufReader::new(pipe).read_line(&mut reply));
+        let _ = send.send(done.map(|_| reply));
+    });
+    let reply = got.recv_timeout(limit).map_err(|_| t!("herdr.timedOut", command = method))?.map_err(|e| format!("herdr {method}: {e}"))?;
     let mut reply: Value = serde_json::from_str(&reply).map_err(|e| t!("herdr.unreadable", error = e))?;
     match reply["error"]["message"].as_str() {
         Some(message) => Err(t!("herdr.failed", command = method, error = message)),
@@ -63,7 +68,7 @@ fn request(mut pipe: std::fs::File, method: &str, params: Value) -> Result<Value
 /// The visible screen of a pane. The CLI prints it as plain text, not JSON.
 pub fn screen(pane: &str) -> Result<String, String> {
     match std::env::var("HERDR_SOCKET_PATH").ok().and_then(|path| connect(&path)) {
-        Some(pipe) => Ok(text(&request(pipe, "pane.read", json!({ "pane_id": pane, "source": "visible" }))?["read"]["text"]).into()),
+        Some(pipe) => Ok(text(&request(pipe, "pane.read", json!({ "pane_id": pane, "source": "visible" }), LIMIT)?["read"]["text"]).into()),
         None => run(&["pane", "read", pane, "--source", "visible"]),
     }
 }
@@ -71,7 +76,7 @@ pub fn screen(pane: &str) -> Result<String, String> {
 /// The visible screen with its colors, to tell typed words from a placeholder.
 pub fn screen_ansi(pane: &str) -> Result<String, String> {
     match std::env::var("HERDR_SOCKET_PATH").ok().and_then(|path| connect(&path)) {
-        Some(pipe) => Ok(text(&request(pipe, "pane.read", json!({ "pane_id": pane, "source": "visible", "format": "ansi", "strip_ansi": false }))?["read"]["text"]).into()),
+        Some(pipe) => Ok(text(&request(pipe, "pane.read", json!({ "pane_id": pane, "source": "visible", "format": "ansi", "strip_ansi": false }), LIMIT)?["read"]["text"]).into()),
         None => run(&["pane", "read", pane, "--source", "visible", "--format", "ansi"]),
     }
 }
@@ -79,7 +84,7 @@ pub fn screen_ansi(pane: &str) -> Result<String, String> {
 /// Like `call`, for reports whose CLI prints nothing worth reading.
 pub fn report(method: &str, params: Value, cli: &[&str]) -> Result<(), String> {
     match std::env::var("HERDR_SOCKET_PATH").ok().and_then(|path| connect(&path)) {
-        Some(pipe) => request(pipe, method, params).map(drop),
+        Some(pipe) => request(pipe, method, params, LIMIT).map(drop),
         None => run(cli).map(drop),
     }
 }
@@ -204,6 +209,24 @@ mod tests {
         omp: current (v10) (C:\\Users\\x\\.omp\\agent\\extensions\\herdr-omp-agent-state.ts)\n\
         claude: not installed (C:\\Users\\x\\.claude\\hooks\\herdr-agent-state.ps1)\n\
         letta (experimental): outdated (v0)\n";
+
+    #[test]
+    fn a_herdr_that_never_answers_is_given_up_on() {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle, RawHandle};
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn CreateNamedPipeW(name: *const u16, open: u32, mode: u32, instances: u32, out: u32, into: u32, wait: u32, security: *const u8) -> RawHandle;
+        }
+        let name = format!("hme-silent-{}", std::process::id());
+        let wide: Vec<u16> = format!("\\\\.\\pipe\\{name}\0").encode_utf16().collect();
+        // Duplex, one instance, never read from nor written to.
+        let server = unsafe { CreateNamedPipeW(wide.as_ptr(), 3, 0, 1, 4096, 4096, 0, std::ptr::null()) };
+        assert_ne!(server as isize, -1);
+        let server = unsafe { OwnedHandle::from_raw_handle(server) };
+        let asked = request(connect(&name).unwrap(), "ping", json!({}), Duration::from_millis(200));
+        assert!(asked.unwrap_err().contains("ping"));
+        drop(server);
+    }
 
     #[test]
     fn reads_each_integration_by_its_exact_name() {

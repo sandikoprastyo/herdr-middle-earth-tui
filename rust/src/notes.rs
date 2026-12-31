@@ -4,16 +4,18 @@ use crate::brain::Brain;
 use crate::{data, proc, time};
 use regex_lite::Regex;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, SystemTime};
 
 pub const TYPES: [&str; 14] = ["pdf", "docx", "xlsx", "pptx", "png", "jpg", "jpeg", "gif", "webp", "txt", "md", "csv", "json", "log"];
 const MAX_BYTES: u64 = 20 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 static TURN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^## (Lu|Gandalf)\b.*$").expect("pattern"));
+static ATTACHMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^File: (.+)$").expect("pattern"));
 
 pub fn dir() -> PathBuf {
     data::dir().join("inbox")
@@ -33,11 +35,13 @@ fn base(file: &Path) -> String {
     file.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
+#[derive(Clone)]
 pub struct Turn {
     pub who: String,
     pub text: String,
 }
 
+#[derive(Clone)]
 pub struct Note {
     pub file: PathBuf,
     pub title: String,
@@ -54,7 +58,12 @@ fn read_marks() -> Value {
 }
 
 pub fn parse(file: &Path) -> Result<Note, String> {
-    let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?.replace("\r\n", "\n");
+    parse_marked(file, &read_marks())
+}
+
+fn parse_marked(file: &Path, marks: &Value) -> Result<Note, String> {
+    // Lossy: a note an editor saved as ANSI shows with marks in it instead of vanishing.
+    let text = data::read_lossy(file).map_err(|e| e.to_string())?.replace("\r\n", "\n");
     let heads: Vec<_> = TURN.captures_iter(&text).map(|m| (m.get(0).expect("match"), m[1].to_string())).collect();
     let turns: Vec<Turn> = heads
         .iter()
@@ -66,12 +75,11 @@ pub fn parse(file: &Path) -> Result<Note, String> {
         .collect();
     let answers = turns.iter().filter(|t| t.who == "Gandalf").count() as u64;
     // Only my own turns attach files, and only the copies kept in files/.
-    let attachment = Regex::new(r"(?m)^File: (.+)$").expect("pattern");
     let inside = format!("{}\\", files_dir().display());
     let attachments: Vec<PathBuf> = turns
         .iter()
         .filter(|t| t.who == "Lu")
-        .flat_map(|t| attachment.captures_iter(&t.text).filter_map(|m| std::path::absolute(m[1].trim()).ok()))
+        .flat_map(|t| ATTACHMENT.captures_iter(&t.text).filter_map(|m| std::path::absolute(m[1].trim()).ok()))
         .filter(|p| p.to_string_lossy().starts_with(&inside) && p.exists())
         .collect();
     let pending = fresh(std::fs::metadata(beside(file, ".lock")));
@@ -89,27 +97,83 @@ pub fn parse(file: &Path) -> Result<Note, String> {
         answers,
         pending,
         error: std::fs::read_to_string(beside(file, ".err")).ok(),
-        unread: answers > read_marks()[base(file)].as_u64().unwrap_or(0),
+        unread: answers > marks[base(file)].as_u64().unwrap_or(0),
         turns,
         file: file.to_path_buf(),
     })
 }
 
+/// Notes as last read, each with the time and size its file had then.
+type Read = HashMap<String, ((SystemTime, u64), Note)>;
+
+/// The menu lists again every few seconds, so only a file that changed is read: reading a
+/// thousand of them each time made it lag.
 pub fn list() -> Vec<Note> {
-    let mut names: Vec<String> = std::fs::read_dir(dir())
+    static READ: LazyLock<Mutex<Read>> = LazyLock::new(Mutex::default);
+    let dir = dir();
+    // The folder listing already carries each file's time and size.
+    let files: HashMap<String, std::fs::Metadata> = std::fs::read_dir(&dir)
         .into_iter()
         .flatten()
-        .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter(|n| n.ends_with(".md"))
+        .filter_map(|e| {
+            let e = e.ok()?;
+            Some((e.file_name().into_string().ok()?, e.metadata().ok()?))
+        })
         .collect();
+    let mut names: Vec<&String> = files.keys().filter(|n| n.ends_with(".md")).collect();
     names.sort_by(|a, b| b.cmp(a));
-    names.iter().filter_map(|n| parse(&dir().join(n)).ok()).collect()
+    let marks = read_marks();
+    let mut read = READ.lock().expect("notes read");
+    read.retain(|name, _| files.contains_key(name));
+    names
+        .into_iter()
+        .filter_map(|name| {
+            let meta = &files[name];
+            let stamp = (meta.modified().ok()?, meta.len());
+            let file = dir.join(name);
+            if let Some((_, note)) = read.get(name).filter(|(at, note)| *at == stamp && note.file == file) {
+                let mut note = note.clone();
+                // What lies beside the note changes without it.
+                note.pending = files.get(&format!("{name}.lock")).is_some_and(|m| fresh(Ok(m.clone())));
+                note.error = files.contains_key(&format!("{name}.err")).then(|| std::fs::read_to_string(beside(&file, ".err")).ok()).flatten();
+                note.unread = note.answers > marks[name.as_str()].as_u64().unwrap_or(0);
+                return Some(note);
+            }
+            let note = parse_marked(&file, &marks).ok()?;
+            read.insert(name.clone(), (stamp, note.clone()));
+            Some(note)
+        })
+        .collect()
 }
 
 pub fn mark_read(note: &Note) {
     let mut read = read_marks();
     read[base(&note.file)] = json!(note.answers);
+    write_marks(&read);
+}
+
+fn write_marks(read: &Value) {
     let _ = data::write_atomic(&dir().join(".read.json"), read.to_string());
+}
+
+/// A new, empty note file: two made in the same millisecond do not share one.
+pub fn new_file() -> std::io::Result<PathBuf> {
+    new_in(&dir(), &time::file_stamp(time::now_ms()))
+}
+
+fn new_in(dir: &Path, stamp: &str) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let mut file = dir.join(format!("{stamp}.md"));
+    let mut n = 1;
+    loop {
+        match std::fs::File::create_new(&file) {
+            Ok(_) => return Ok(file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+        n += 1;
+        file = dir.join(format!("{stamp}-{n}.md"));
+    }
 }
 
 pub fn append(file: &Path, who: &str, text: &str) -> Result<(), String> {
@@ -126,9 +190,7 @@ pub fn append(file: &Path, who: &str, text: &str) -> Result<(), String> {
 }
 
 pub fn create(text: &str) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
-    let file = dir().join(format!("{}.md", time::file_stamp(time::now_ms())));
-    std::fs::write(&file, "").map_err(|e| e.to_string())?;
+    let file = new_file().map_err(|e| e.to_string())?;
     append(&file, "Lu", text)?;
     Ok(file)
 }
@@ -188,14 +250,21 @@ pub fn rewrite(file: &Path, text: &str) -> Result<(), String> {
     if !kept.is_empty() {
         kept.push('\n');
     }
+    // The answers dropped here no longer count as read, or the new one would look old.
+    let answers = TURN.captures_iter(&kept).filter(|m| &m[1] == "Gandalf").count() as u64;
+    let (mut read, name) = (read_marks(), base(file));
+    if read[&name].as_u64().is_some_and(|seen| seen > answers) {
+        read[name] = json!(answers);
+        write_marks(&read);
+    }
     data::write_atomic(file, kept).map_err(|e| e.to_string())?;
     append(file, "Lu", text)
 }
 
 const JOBS: [&str; 4] = ["gandalf", "review", "daily", "eye"];
 
-/// The job still owed to a note that has no answer yet; a retry must run it again, or a review
-/// would be answered without its diff.
+/// The job that answers the note's last question; a retry or an edit must run it again, or a
+/// review would be answered without its diff. It stays after the answer for that.
 pub fn job_of(file: &Path) -> &'static str {
     let saved = std::fs::read_to_string(beside(file, ".job")).unwrap_or_default();
     JOBS.into_iter().find(|job| *job == saved).unwrap_or("gandalf")
@@ -294,7 +363,6 @@ fn deliver(file: &Path, said: &str) {
     }
     match append(file, "Gandalf", said) {
         Ok(()) => {
-            let _ = std::fs::remove_file(beside(file, ".job"));
             let _ = std::fs::remove_file(beside(file, ".lock"));
         }
         Err(error) => fail(file, &error),
@@ -418,6 +486,63 @@ mod tests {
     }
 
     #[test]
+    fn an_answered_note_keeps_its_job_for_an_edit() {
+        let file = temp("kept-job.md");
+        std::fs::write(&file, "").unwrap();
+        std::fs::write(beside(&file, ".job"), "review").unwrap();
+        deliver(&file, "looks fine");
+        assert_eq!(job_of(&file), "review");
+        std::fs::remove_file(beside(&file, ".job")).unwrap();
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn notes_made_in_the_same_millisecond_do_not_share_a_file() {
+        let dir = temp("same-ms");
+        let (first, second) = (new_in(&dir, "x").unwrap(), new_in(&dir, "x").unwrap());
+        assert_ne!(first, second);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_answer_after_an_edit_is_new() {
+        // Its read mark lives in the inbox, so the note does too.
+        let file = create("question").unwrap();
+        append(&file, "Gandalf", "one").unwrap();
+        mark_read(&parse(&file).unwrap());
+        rewrite(&file, "edited").unwrap();
+        append(&file, "Gandalf", "two").unwrap();
+        assert!(parse(&file).unwrap().unread);
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn a_listed_note_follows_its_file_and_what_lies_beside_it() {
+        let file = create("first").unwrap();
+        let listed = || list().into_iter().find(|n| n.file == file);
+        assert!(listed().is_some_and(|n| n.title == "first" && !n.pending && n.error.is_none()));
+        std::fs::write(beside(&file, ".lock"), "").unwrap();
+        std::fs::write(beside(&file, ".err"), "boom").unwrap();
+        assert!(listed().is_some_and(|n| n.pending && n.error.as_deref() == Some("boom")));
+        std::fs::remove_file(beside(&file, ".lock")).unwrap();
+        std::fs::remove_file(beside(&file, ".err")).unwrap();
+        append(&file, "Gandalf", "answer").unwrap();
+        assert!(listed().is_some_and(|n| n.unread && n.answers == 1 && !n.pending && n.error.is_none()));
+        mark_read(&listed().unwrap());
+        assert!(listed().is_some_and(|n| !n.unread));
+        std::fs::remove_file(&file).unwrap();
+        assert!(listed().is_none());
+    }
+
+    #[test]
+    fn an_ansi_note_is_still_listed() {
+        let file = temp("ansi.md");
+        std::fs::write(&file, b"\n## Lu\ncaf\xe9\n").unwrap();
+        assert_eq!(parse(&file).unwrap().title, "caf\u{fffd}");
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
     fn a_retry_runs_the_job_that_failed() {
         let file = temp("job.md");
         assert_eq!(job_of(&file), "gandalf");
@@ -428,3 +553,4 @@ mod tests {
         std::fs::remove_file(beside(&file, ".job")).unwrap();
     }
 }
+

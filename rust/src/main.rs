@@ -75,8 +75,10 @@ fn main() {
             }
             Ok(())
         }
-        _ if install::not_installed() => install::welcome(),
-        _ => {
+        // Opening the menu for `--help` or a typo would leave a screen no key closes.
+        Some(other) => Err(t!("cli.unknown", argument = other)),
+        None if install::not_installed() => install::welcome(),
+        None => {
             ui::run();
             Ok(())
         }
