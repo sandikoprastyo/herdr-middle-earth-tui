@@ -144,6 +144,7 @@
   "merge.done": { "en": "{branch} is now in {base}. Not pushed.", "id": "{branch} sudah masuk {base}. Belum di-push." },
   "merge.moved": { "en": "Something changed since this was shown. Reload and look again.", "id": "Ada yang berubah sejak ditampilkan. Muat ulang dan cek lagi." },
   "merge.noTarget": { "en": "No worktree has {base} checked out, so there is nowhere to merge.", "id": "Tidak ada worktree yang sedang di {base}, jadi tidak ada tempat merge." },
+  "merge.unfinished": { "en": "A merge, cherry-pick, revert or rebase is unfinished in {path}", "id": "Ada merge, cherry-pick, revert, atau rebase yang belum selesai di {path}" },
   "merge.dirtyTarget": { "en": "Uncommitted work in {path}", "id": "Ada perubahan belum di-commit di {path}" },
   "merge.dirtySource": { "en": "The branch has uncommitted work in {path}", "id": "Branch-nya masih punya perubahan belum di-commit di {path}" },
   "merge.overwrites": { "en": "Merging would overwrite the ignored file {file}", "id": "Merge akan menimpa file yang di-ignore: {file}" },

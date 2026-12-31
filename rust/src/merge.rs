@@ -84,8 +84,18 @@ fn clean(repo: &str) -> Result<bool, String> {
     Ok(work::git(repo, &["status", "--porcelain"])?.is_empty())
 }
 
+/// Whether a merge, cherry-pick, revert or rebase is unfinished there. `status` can be clean in
+/// the middle of one.
+fn unfinished(repo: &str) -> Result<bool, String> {
+    let dir = work::git(repo, &["rev-parse", "--absolute-git-dir"])?;
+    Ok(["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"].iter().any(|name| Path::new(&dir).join(name).exists()))
+}
+
 /// Why `tip` may not go into `target` right now.
 fn blocker(source: &str, target: &str, tip: &str) -> Result<Option<String>, String> {
+    if unfinished(target)? {
+        return Ok(Some(t!("merge.unfinished", path = target)));
+    }
     if !clean(target)? {
         return Ok(Some(t!("merge.dirtyTarget", path = target)));
     }
@@ -169,8 +179,9 @@ pub fn run(c: &Candidate) -> Result<String, String> {
     }
     let message = format!("Merge branch '{}' into {}", c.branch, c.base);
     if let Err(error) = work::git(target, &["merge", "--no-edit", "--no-autostash", "-m", &message, &c.tip]) {
-        // Only a merge this call left halfway is undone; the worktree was clean before it.
-        if work::git(target, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_ok() {
+        // Only a merge this call left halfway is undone: none was open before it, and one the
+        // user started since then merges another commit.
+        if work::git(target, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_ok_and(|head| head == c.tip) {
             work::git(target, &["merge", "--abort"])?;
         }
         return Err(error);
@@ -277,6 +288,77 @@ mod tests {
         let c = found(&main).remove(0);
         assert!(c.blocked.is_some() && run(&c).is_err());
         assert_eq!(std::fs::read_to_string(main.join("local.env")).unwrap(), "mine");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// git where a conflict is expected.
+    fn stops(repo: &Path, args: &[&str]) {
+        assert!(!Command::new("git").arg("-C").arg(repo).args(args).output().unwrap().status.success(), "git {args:?}");
+    }
+
+    #[test]
+    fn an_operation_the_user_left_open_is_not_touched() {
+        for (operation, state) in [("merge", "MERGE_HEAD"), ("cherry-pick", "CHERRY_PICK_HEAD"), ("revert", "REVERT_HEAD"), ("rebase", "rebase-merge")] {
+            let (dir, main) = scratch(&format!("open-{operation}"), &["feat"]);
+            commit(&dir.join("feat"), "b.txt", "new\n");
+            git(&main, &["switch", "-q", "-c", "other"]);
+            commit(&main, "a.txt", "theirs\n");
+            git(&main, &["switch", "-q", "main"]);
+            commit(&main, "a.txt", "two\n");
+            commit(&main, "a.txt", "ours\n");
+            let before = found(&main).into_iter().find(|c| c.branch == "feat").unwrap();
+            assert!(before.mergeable());
+
+            stops(&main, &[operation, if operation == "revert" { "HEAD~1" } else { "other" }]);
+            if operation != "rebase" {
+                // Resolved to my own side: `status` shows nothing while the operation is open.
+                git(&main, &["checkout", "--ours", "a.txt"]);
+                git(&main, &["add", "a.txt"]);
+                assert_eq!(git(&main, &["status", "--porcelain"]), "");
+            }
+            let state = main.join(".git").join(state);
+            assert!(state.exists(), "{operation}");
+            assert!(found(&main).iter().filter(|c| c.branch == "feat").all(|c| !c.mergeable()), "{operation}");
+            assert!(run(&before).is_err(), "{operation}");
+            assert!(state.exists(), "{operation} was ended");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn a_merge_it_cannot_commit_is_undone() {
+        let (dir, main) = scratch("unsigned", &["feat"]);
+        commit(&dir.join("feat"), "b.txt", "new\n");
+        // Main moved too, so there is a merge commit to sign.
+        commit(&main, "c.txt", "meanwhile\n");
+        let c = found(&main).remove(0);
+        let bad = dir.join("not-a-key");
+        std::fs::write(&bad, "garbage").unwrap();
+        for (key, value) in [("commit.gpgsign", "true"), ("gpg.format", "ssh"), ("user.signingkey", bad.to_str().unwrap())] {
+            git(&main, &["config", key, value]);
+        }
+        assert!(run(&c).is_err());
+        assert!(!main.join(".git/MERGE_HEAD").exists() && !main.join("b.txt").exists());
+        assert_eq!(git(&main, &["status", "--porcelain"]), "");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn merging_runs_no_hook_from_the_repo_config() {
+        let (dir, main) = scratch("hook", &["feat"]);
+        commit(&dir.join("feat"), "b.txt", "new\n");
+        let marker = dir.join("ran.txt");
+        let command = format!("echo ran >> '{}'", marker.to_string_lossy().replace('\\', "/"));
+        git(&main, &["config", "hook.x.command", &command]);
+        for event in ["post-merge", "reference-transaction"] {
+            git(&main, &["config", "--add", "hook.x.event", event]);
+        }
+        let c = found(&main).remove(0);
+        run(&c).unwrap();
+        assert!(main.join("b.txt").exists() && !marker.exists());
+        // The hook is live: git on its own does run it.
+        git(&main, &["update-ref", "refs/heads/probe", "HEAD"]);
+        assert!(marker.exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 

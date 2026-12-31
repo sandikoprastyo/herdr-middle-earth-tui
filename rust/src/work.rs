@@ -16,10 +16,10 @@ const MAX_KEY_FILE_BYTES: u64 = 1_000_000;
 const WEEK_MS: i64 = 7 * 86_400_000;
 
 /// The settings the repo itself has that name a program git would start (a filter, a signature
-/// checker, a merge driver), each with what to use instead: my own value, else a harmless one.
-/// A filter I set up myself, such as LFS, keeps running.
+/// checker, a merge driver, a hook), each with what to use instead: my own value, else a harmless
+/// one. A filter or hook I set up myself, such as LFS, keeps running.
 fn repo_programs(repo: &str) -> Vec<(String, String)> {
-    let pattern = r"^(filter\..*\.(clean|smudge|process|required)|gpg\.(.*\.)?program|gpg\.ssh\.defaultkeycommand|merge\..*\.driver)$";
+    let pattern = r"^(filter\..*\.(clean|smudge|process|required)|gpg\.(.*\.)?program|gpg\.ssh\.defaultkeycommand|merge\..*\.driver|hook\..*\.command)$";
     let mut command = proc::command("git");
     command.args(["-C", repo, "config", "-z", "--show-scope", "--get-regexp", pattern]);
     let Ok(out) = proc::output(&mut command, b"", Duration::from_secs(30)) else { return Vec::new() };
@@ -39,6 +39,13 @@ fn repo_programs(repo: &str) -> Vec<(String, String)> {
     theirs
         .into_iter()
         .map(|key| {
+            if let Some(value) = mine.get(key) {
+                return (key.to_string(), value.to_string());
+            }
+            // A hook only the repo defines is switched off: an empty command is not a way to.
+            if let Some(hook) = key.strip_suffix(".command").filter(|k| k.starts_with("hook.")) {
+                return (format!("{hook}.enabled"), "false".into());
+            }
             let harmless = match key {
                 "gpg.program" | "gpg.openpgp.program" => "gpg",
                 "gpg.ssh.program" => "ssh-keygen",
@@ -46,7 +53,7 @@ fn repo_programs(repo: &str) -> Vec<(String, String)> {
                 k if k.ends_with(".required") || k.ends_with(".driver") => "false",
                 _ => "",
             };
-            (key.to_string(), mine.get(key).copied().unwrap_or(harmless).to_string())
+            (key.to_string(), harmless.to_string())
         })
         .collect()
 }
@@ -56,6 +63,9 @@ fn repo_programs(repo: &str) -> Vec<(String, String)> {
 pub fn git_command(repo: &str, args: &[&str]) -> Command {
     let mut command = proc::command("git");
     command.arg("--literal-pathspecs");
+    // A partial clone fetches what it lacks from a remote the repo names, with a program the repo
+    // names. Nothing here needs the network: no lazy fetch, and no transport for an older git.
+    command.env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "");
     for setting in ["core.fsmonitor=false", "core.hooksPath=/dev/null", "log.showSignature=false", "log.diffMerges=off", "submodule.recurse=false", "diff.submodule=short"] {
         command.args(["-c", setting]);
     }
@@ -78,13 +88,16 @@ pub fn git_command(repo: &str, args: &[&str]) -> Command {
         command.arg("--ignore-submodules=dirty");
     }
     command.args(&args[at + 1..]);
-    // Only these read or write file contents, or check a signature.
-    if matches!(verb, "status" | "diff" | "merge" | "merge-tree") {
+    // These only read, as used here: no hook, filter or signature check runs for them. Any other
+    // verb may change the index or a ref, which is enough for a hook.
+    if !matches!(verb, "rev-parse" | "rev-list" | "for-each-ref" | "symbolic-ref" | "config" | "worktree" | "branch" | "cat-file" | "log") {
         // By environment: a name with "=" in it can't be written as `-c name=value`.
         let settings = repo_programs(repo);
-        command.env("GIT_CONFIG_COUNT", settings.len().to_string());
-        for (n, (key, value)) in settings.iter().enumerate() {
-            command.env(format!("GIT_CONFIG_KEY_{n}"), key).env(format!("GIT_CONFIG_VALUE_{n}"), value);
+        if !settings.is_empty() {
+            command.env("GIT_CONFIG_COUNT", settings.len().to_string());
+            for (n, (key, value)) in settings.iter().enumerate() {
+                command.env(format!("GIT_CONFIG_KEY_{n}"), key).env(format!("GIT_CONFIG_VALUE_{n}"), value);
+            }
         }
     }
     command
