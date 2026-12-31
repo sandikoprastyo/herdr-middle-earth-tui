@@ -104,6 +104,77 @@ The installer adds these commands; see [extras/](extras/) for what each one does
 
 Herdr needs an integration for each agent to know which session it is in: without one a hero's name does not survive a Herdr restart, and the board cannot show the task and last report. For `omp` and `opencode` the integration also reports the status; without it Herdr can show them idle while they work. The installer offers to install it for `omp`, `claude`, `agy` and `opencode` on your `PATH`, and `hme-tui doctor` marks one that is missing or old. To do it yourself: `herdr integration install omp` (or `claude`, `opencode`, `antigravity-cli` for `agy`). Restart an agent that was already running.
 
+## Memory use
+
+Measured on 2026-12-31 on one PC. The menu and the buddy are small next to an agent CLI. The music player, which is on by default, is not: it takes more than the menu, its console host and the buddy together.
+
+![Bar chart of RAM use in MB, with the same figures as the table below](docs/ram.svg)
+
+| What | Processes | Working set (MB) | Private bytes (MB) |
+|---|---:|---:|---:|
+| `hme-tui` menu, one pane | 1 | 10.9 | 4.2 |
+| Herdr's console host for that pane (`OpenConsole.exe`) | 1 | 15.2 | 4.3 |
+| Buddy (`hme-tui pet`) | 1 | 27.0 | 7.5 |
+| Music player (PowerShell and its console) | 2 | 141.0 | 90.6 |
+| Herdr server and client, 20 panes open | 2 | 90.6 | 124.2 |
+| `claude`, idle | 4 | 230.9 | 238.1 |
+| `agy`, idle | 3 | 268.8 | 201.2 |
+| `opencode`, idle | 5 | 534.2 | 1030.8 |
+| `omp`, idle | 3 | 709.8 | 1090.9 |
+
+- **Each extra menu pane** adds the menu and a console host: about 26 MB working set, 8.5 MB private. This is the median over 10 open menus.
+- **One menu and the buddy:** about 53 MB working set, 16 MB private. **With music on:** about 194 MB and 107 MB. **Stop** in the Music menu ends the player.
+- **Plan usage figures:** if `claude` is installed, the menu runs `claude -p /usage` at most once every 5 minutes. In 3 runs it peaked at 164 to 175 MB working set and 170 to 200 MB private, for 6 to 10 seconds.
+- **Agents in real work use more.** Six `omp` sessions that had been working on this PC, with their child processes: 602 to 1118 MB working set, 1247 to 1538 MB private each.
+- **`omp` also has one shared background process** for all sessions, not in the rows above: 93.9 MB working set, 408.4 MB private.
+- **`opencode` leaves a background service running** after its window closes. The service is counted in its row.
+- **MCP servers** an agent starts are in its row. Here `claude`, `agy` and `opencode` each ran one (FigCraft, about 15 MB working set); `omp` had no MCP server process when sampled. Your servers change these figures.
+- Menu, buddy, music and agent rows include child processes. Agent rows leave out what Herdr adds to every agent pane: a console host and a PowerShell shell (54 to 91 MB working set, 66 to 73 MB private).
+
+### How it was measured
+
+PC: Intel Core i7-1185G7, 32 GB RAM, Windows 11 Pro build 26300. Versions: `hme-tui` 1.6.4 (the release program), Herdr 0.9.5, `omp` 19.9.1, Claude Code 2.1.358, `agy` 1.6.7, `opencode` 2.4.5, Bun 1.4.5.
+
+Each agent was started fresh in a new Herdr tab, left at its input box with nothing typed, and sampled a few minutes later: 10 samples, 3 seconds apart, and the median of each. The music player was started on its own with the volume at 0. 1 MB is 1,048,576 bytes.
+
+To repeat it, paste this into PowerShell and give it a process id. It adds up that process and everything it started:
+
+```powershell
+function Measure-Tree([int]$Id, [int]$Samples = 10, [int]$Seconds = 3) {
+  $rows = foreach ($i in 1..$Samples) {
+    $all = Get-CimInstance Win32_Process
+    $tree = @($all | Where-Object ProcessId -eq $Id)
+    for ($n = 0; $n -lt $tree.Count; $n++) {
+      $p = $tree[$n]
+      $tree += @($all | Where-Object { $_.ParentProcessId -eq $p.ProcessId -and $_.CreationDate -ge $p.CreationDate -and $_.ProcessId -ne $p.ProcessId })
+    }
+    [pscustomobject]@{
+      n    = $tree.Count
+      ws   = ($tree | Measure-Object WorkingSetSize -Sum).Sum / 1MB
+      priv = ($tree | Measure-Object PrivatePageCount -Sum).Sum / 1MB
+    }
+    Start-Sleep $Seconds
+  }
+  $median = { param($name) $v = @($rows.$name | Sort-Object); ($v[[math]::Floor(($v.Count - 1) / 2)] + $v[[math]::Ceiling(($v.Count - 1) / 2)]) / 2 }
+  [pscustomobject]@{ Processes = & $median n; WorkingSetMB = [math]::Round((& $median ws), 1); PrivateMB = [math]::Round((& $median priv), 1) }
+}
+
+# Find the process ids, then measure one.
+Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(hme-tui|herdr|OpenConsole|omp|claude|agy|opencode)\.exe$' -or $_.CommandLine -match 'player\.ps1|__omp_worker_daemon' } |
+  Format-Table ProcessId, ParentProcessId, Name, CommandLine
+Measure-Tree -Id 1234
+```
+
+Use the outermost process of an agent (the one its pane's shell started). The Herdr server is the parent of every pane, so for Herdr read the server and client alone: `Get-Process -Id <server>, <client> | Format-Table Id, WorkingSet64, PrivateMemorySize64`. An `opencode` service started by an earlier window is not a child of the new one; measure it separately and add it.
+
+### Limits
+
+- One PC, one day. Other hardware, versions, settings, plugins and MCP servers give other figures.
+- Adding up working sets counts memory shared between processes more than once. Private bytes is memory a process has reserved for itself, not all of it necessarily in RAM. Task Manager's **Memory** column is a third figure (private working set), so it will not match either.
+- Idle means just started. Chats, tool runs and long sessions grow. `agy` ran in a small folder it already trusted, the other three in this repository.
+- The menus and Herdr were measured as they were in use. The buddy grew from 23 to 27 MB working set over a few minutes; how far it goes over hours was not measured.
+- Work the menu starts on demand (Inbox, review, Write daily, update checks, `git`, `gh`) is not included.
+
 ## Requirements
 
 This theme and menu are for the **Herdr TUI**, the version of Herdr that runs in a terminal.
