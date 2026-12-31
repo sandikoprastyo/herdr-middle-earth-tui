@@ -4,6 +4,7 @@
 use super::*;
 use crate::brain::Brain;
 use crate::data::{self, Config};
+use crate::fellowship;
 use crate::pet;
 use crate::sprite::sprite;
 use crate::voice::{self, Cue};
@@ -11,6 +12,7 @@ use crate::text::{at, fill};
 use crate::time;
 use crate::width::{cells, unpainted};
 use serde_json::{Value, json};
+use std::path::Path;
 use std::sync::LazyLock;
 
 /// The config values, and the names people see; Sméagol first, as the default.
@@ -31,6 +33,8 @@ const SHOWN: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_secs(10);
 /// Turns the model is shown; older ones stay on screen only.
 const REMEMBERED: usize = 20;
+/// The Herdr agent a chat is handed to.
+const COORDINATOR: &str = "gandalf";
 
 const SYSTEM: [usize; 2] = [index("buddy.system.smeagol"), index("buddy.system.gollum")];
 const IDLE: [[usize; 5]; 2] = [
@@ -63,6 +67,10 @@ pub struct Buddy {
     pending: Option<usize>,
     conversation: usize,
     failed: Option<String>,
+    /// The conversation on its way to the coordinator.
+    handing: Option<usize>,
+    /// How the last hand-over went, and its style.
+    handed: Option<(String, &'static str)>,
     /// The remark in the bubble, and until when.
     said: Option<(String, Instant)>,
     next: Instant,
@@ -97,6 +105,8 @@ impl Default for Buddy {
             pending: None,
             conversation: 0,
             failed: None,
+            handing: None,
+            handed: None,
             said: None,
             next: now + FIRST,
             remarks: 0,
@@ -172,12 +182,25 @@ fn news(before: &HashMap<String, String>, agents: &[Value]) -> Option<(bool, Str
 }
 
 fn transcript(history: &[Turn]) -> String {
-    let from = history.len().saturating_sub(REMEMBERED);
-    history[from..]
+    history
         .iter()
         .map(|turn| format!("{}: {}", turn.who.map_or(t!("note.you"), |mode| MODES[mode].1), turn.text))
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+/// Writes `chat` to a file in `folder` and asks the coordinator among `agents` to read it, so none
+/// of it is on a command line. Returns what to tell the person, and its style.
+fn hand_over(agents: &[Value], folder: &Path, chat: &str) -> Result<(String, &'static str), String> {
+    let Some(agent) = agents.iter().find(|a| text(&a["name"]) == COORDINATOR) else { return Ok((t!("buddy.send.none").into(), WARN)) };
+    let held = fellowship::prompt(agent, || {
+        let file = folder.join(format!("{}.md", time::now_ms()));
+        std::fs::create_dir_all(folder)
+            .and_then(|()| data::write_atomic(&file, format!("{}\n\n{chat}\n", t!("buddy.send.file"))))
+            .map_err(|e| format!("{}: {e}", file.display()))?;
+        Ok(t!("buddy.send.prompt", path = file.display()))
+    })?;
+    Ok(held.map_or_else(|| (t!("buddy.send.sent").into(), GOOD), |why| (t!("buddy.send.held", why = why), WARN)))
 }
 
 impl Buddy {
@@ -358,6 +381,7 @@ impl Ui {
             return self.type_chat(said);
         }
         self.buddy.history.push(Turn { who: None, text: said.into() });
+        self.buddy.handed = None;
         self.ask_buddy();
         // The box stays for the next line; Esc closes it.
         self.type_chat("");
@@ -368,7 +392,8 @@ impl Ui {
         self.buddy.pending = Some(conversation);
         self.buddy.failed = None;
         let system = at(SYSTEM[mode]);
-        let prompt = t!("buddy.prompt", history = transcript(&self.buddy.history), name = MODES[mode].1);
+        let history = &self.buddy.history;
+        let prompt = t!("buddy.prompt", history = transcript(&history[history.len().saturating_sub(REMEMBERED)..]), name = MODES[mode].1);
         let config = data::config();
         self.background(
             move || {
@@ -396,10 +421,32 @@ impl Ui {
         }
     }
 
+    /// Only a click gets here: the model has no way to send anything.
+    fn send_to_coordinator(&mut self) {
+        let conversation = self.buddy.conversation;
+        (self.buddy.handing, self.buddy.handed) = (Some(conversation), None);
+        self.scroll = usize::MAX;
+        let chat = transcript(&self.buddy.history);
+        self.background(
+            move || hand_over(list(&herdr::agents()?["agents"]), &data::dir().join("handoff").join("chat"), &chat),
+            move |ui, result| {
+                if ui.buddy.handing != Some(conversation) {
+                    return;
+                }
+                ui.buddy.handing = None;
+                ui.buddy.handed = Some(result.unwrap_or_else(|why| (why, BAD)));
+                if ui.buddy.chat {
+                    ui.scroll = usize::MAX;
+                }
+            },
+        );
+    }
+
     fn clear_chat(&mut self) {
         let buddy = &mut self.buddy;
         buddy.history.clear();
         (buddy.pending, buddy.failed) = (None, None);
+        (buddy.handing, buddy.handed) = (None, None);
         buddy.conversation += 1;
     }
 
@@ -430,6 +477,12 @@ impl Ui {
             out.push(button(t!("buddy.retry"), WARN, Ui::ask_buddy));
             out.push(gap());
         }
+        if buddy.handing.is_some() {
+            out.extend([line(t!("resume.sending"), WARN), gap()]);
+        } else if let Some((said, style)) = &buddy.handed {
+            out.extend(wrapped(said, width, style));
+            out.push(gap());
+        }
         if self.input.is_none() {
             out.push(button(t!("buddy.chat"), ACCENT, |ui| ui.type_chat("")));
         }
@@ -441,6 +494,9 @@ impl Ui {
                 }
                 ui.scroll = usize::MAX;
             }));
+        }
+        if buddy.pending.is_none() && buddy.handing.is_none() && buddy.history.iter().any(|turn| turn.who.is_some()) {
+            out.push(button(t!("buddy.send"), ACCENT, Ui::send_to_coordinator));
         }
         if !buddy.history.is_empty() {
             out.push(button(t!("buddy.clear"), DIM, Ui::clear_chat));
@@ -549,6 +605,32 @@ mod tests {
         assert_eq!(news(&before("working"), &agent("done")), Some((false, "Sam".into())));
         assert_eq!(news(&before("blocked"), &agent("blocked")), None);
         assert_eq!(news(&HashMap::new(), &agent("done")), None);
+    }
+
+    #[test]
+    fn offers_the_coordinator_only_a_chat_with_a_reply_and_nothing_pending() {
+        let mut ui = Ui::new(channel().0, channel().0);
+        let offered = |ui: &Ui| ui.buddy_lines(40).iter().any(|line| line.text == format!("[ {} ]", t!("buddy.send")));
+        assert!(!offered(&ui));
+        ui.buddy.history.push(Turn { who: None, text: "ide".into() });
+        assert!(!offered(&ui), "no reply yet");
+        ui.buddy.history.push(Turn { who: Some(0), text: "yesss".into() });
+        assert!(offered(&ui));
+        ui.buddy.pending = Some(0);
+        assert!(!offered(&ui), "a call is pending");
+        (ui.buddy.pending, ui.buddy.handing) = (None, Some(0));
+        assert!(!offered(&ui), "already on its way");
+    }
+
+    #[test]
+    fn sends_nothing_without_a_free_coordinator() {
+        let folder = std::env::temp_dir().join(format!("hme-hand-over-{}", std::process::id()));
+        let agent = |name: &str, status: &str| [json!({ "pane_id": "p1", "name": name, "agent_status": status })];
+        assert_eq!(hand_over(&agent("aragorn", "idle"), &folder, "chat"), Ok((t!("buddy.send.none").into(), WARN)));
+        for (status, why) in [("working", t!("resume.running")), ("blocked", t!("resume.waiting")), ("unknown", t!("resume.waiting"))] {
+            assert_eq!(hand_over(&agent("gandalf", status), &folder, "chat"), Ok((t!("buddy.send.held", why = why), WARN)));
+        }
+        assert!(!folder.exists(), "no file for a chat that was not sent");
     }
 
     #[test]

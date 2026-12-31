@@ -137,11 +137,18 @@ pub fn asking(screen: &str) -> bool {
     Regex::new(ASKING).expect("pattern").is_match(&recent)
 }
 
-/// Asks one agent to go on, unless it is waiting on a question: that one is mine to answer.
-/// Returns why it was left alone, or nothing when the message went in.
+/// Asks one agent to go on. Returns why it was left alone, or nothing when the message went in.
 pub fn resume(pane: &str) -> Result<Option<&'static str>, String> {
     let reply = herdr::agents()?;
     let Some(agent) = list(&reply["agents"]).iter().find(|a| text(&a["pane_id"]) == pane) else { return Ok(Some(t!("resume.gone"))) };
+    prompt(agent, || Ok(t!("prompt.goOn").into()))
+}
+
+/// Puts a message to an idle or done agent, unless it is waiting on a question: that one is mine to
+/// answer. `message` is only made once the agent can take it. Returns why it was left alone, or
+/// nothing when the message went in.
+pub fn prompt(agent: &Value, message: impl FnOnce() -> Result<String, String>) -> Result<Option<&'static str>, String> {
+    let pane = text(&agent["pane_id"]);
     match text(&agent["agent_status"]) {
         "idle" | "done" => {}
         "working" => return Ok(Some(t!("resume.running"))),
@@ -155,8 +162,9 @@ pub fn resume(pane: &str) -> Result<Option<&'static str>, String> {
     if matches!(needs::of(text(&agent["agent"]), text(&agent["agent_status"]), &styled, asking), Some(needs::Need::Unsent(_))) {
         return Ok(Some(t!("resume.unsent")));
     }
+    let message = message()?;
     // Herdr refuses this too when it knows the agent is blocked.
-    herdr::report("agent.prompt", json!({ "target": pane, "text": t!("prompt.goOn") }), &["agent", "prompt", pane, t!("prompt.goOn")])?;
+    herdr::report("agent.prompt", json!({ "target": pane, "text": message }), &["agent", "prompt", pane, &message])?;
     Ok(None)
 }
 
