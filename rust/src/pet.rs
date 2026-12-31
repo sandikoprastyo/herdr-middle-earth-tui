@@ -1,15 +1,20 @@
-//! `hme-tui pet`: the buddy as a small window of its own, standing on the bottom edge of the
-//! terminal that shows Herdr. It never takes the keyboard: clicks and drags reach it without
-//! activating it, its see-through pixels let clicks past, and it hides unless that terminal is in
-//! front. It quits with Herdr, or once the setting is off.
-use crate::sprite::sprite;
+//! `hme-tui pet`: the buddy as a small window of its own, moving about the blank parts of the
+//! terminal that shows Herdr, so it covers no text. It never takes the keyboard: clicks and drags
+//! reach it without activating it, its see-through pixels let clicks past, and it hides unless
+//! that terminal is in front, or when there is no blank room. It quits with Herdr, or once the
+//! setting is off.
+use crate::petart::{self, Anim};
+use crate::petfloor::{self, Ledge};
+use crate::petmove::{Doing, Mind};
+use crate::screen::{self, Reading};
 use crate::voice::{self, Cue};
 use crate::{data, herdr, proc};
 use serde_json::json;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::Path;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 type Handle = *mut c_void;
@@ -19,15 +24,6 @@ type Handle = *mut c_void;
 struct Point {
     x: i32,
     y: i32,
-}
-
-#[repr(C)]
-#[derive(Default, Clone, Copy)]
-struct Rect {
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
 }
 
 #[repr(C)]
@@ -94,7 +90,6 @@ unsafe extern "system" {
     fn GetForegroundWindow() -> Handle;
     fn GetClassNameW(window: Handle, out: *mut u16, len: i32) -> i32;
     fn GetWindowTextW(window: Handle, out: *mut u16, len: i32) -> i32;
-    fn GetWindowRect(window: Handle, rect: *mut Rect) -> i32;
     fn GetDpiForWindow(window: Handle) -> u32;
     fn IsIconic(window: Handle) -> i32;
     fn ShowWindow(window: Handle, how: i32) -> i32;
@@ -119,8 +114,6 @@ unsafe extern "system" {
     fn CreateMutexW(security: Handle, owner: i32, name: *const u16) -> Handle;
     fn GetLastError() -> u32;
     fn CloseHandle(handle: Handle) -> i32;
-    fn LoadLibraryW(name: *const u16) -> Handle;
-    fn GetProcAddress(module: Handle, name: *const u8) -> Handle;
     fn CreateToolhelp32Snapshot(flags: u32, process: u32) -> Handle;
     fn Process32FirstW(snapshot: Handle, entry: *mut Process) -> i32;
     fn Process32NextW(snapshot: Handle, entry: *mut Process) -> i32;
@@ -133,19 +126,20 @@ const WM_TIMER: u32 = 0x0113;
 const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONUP: u32 = 0x0202;
-/// Cells of the drawing on each side.
-const ART: usize = 14;
 /// Pixels the cursor travels before a press counts as a drag rather than a click.
 const SLACK: i32 = 4;
 /// Downward pull of a dropped buddy, in pixels per second per second.
 const GRAVITY: f64 = 2600.0;
 const HOP: f64 = -420.0;
+/// Timer periods in milliseconds: in the air, walking, in place, hidden.
 const BUSY: u32 = 15;
+const WALKING: u32 = 30;
+const POSING: u32 = 80;
 const CALM: u32 = 150;
-
-/// Thousandths of the terminal's width the menu column takes on the right.
-static RESERVED: AtomicU32 = AtomicU32::new(0);
-static SHOWN: AtomicBool = AtomicBool::new(false);
+/// Picture heights in pixels at 96 DPI: the usual one, and the one for tight spots.
+const SIZES: [usize; 2] = [90, 64];
+/// A reading older than this says nothing about the screen any more.
+const STALE: Duration = Duration::from_millis(1500);
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
@@ -208,9 +202,9 @@ fn herdr_runs() -> bool {
     }
 }
 
-/// The terminal in front, when it is the one showing Herdr: its visible frame and its DPI.
+/// The terminal in front, when it is the one showing Herdr: its window and DPI.
 /// Herdr titles its terminal "{computer}: {workspace}".
-fn terminal(host: &str, frame_of: Option<FrameOf>) -> Option<(Rect, u32)> {
+fn terminal(host: &str) -> Option<(isize, u32)> {
     unsafe {
         let window = GetForegroundWindow();
         if window.is_null() || IsIconic(window) != 0 {
@@ -225,23 +219,7 @@ fn terminal(host: &str, frame_of: Option<FrameOf>) -> Option<(Rect, u32)> {
         if !from_wide(&name).to_lowercase().starts_with(host) {
             return None;
         }
-        let mut frame = Rect::default();
-        // The window rectangle takes in an invisible border; the compositor knows the drawn one.
-        let drawn = frame_of.is_some_and(|ask| ask(window, 9, &mut frame, size_of::<Rect>() as u32) == 0);
-        if !drawn && GetWindowRect(window, &mut frame) == 0 {
-            return None;
-        }
-        Some((frame, GetDpiForWindow(window).max(96)))
-    }
-}
-
-type FrameOf = unsafe extern "system" fn(Handle, u32, *mut Rect, u32) -> i32;
-
-fn frame_query() -> Option<FrameOf> {
-    unsafe {
-        let library = LoadLibraryW(wide("dwmapi.dll").as_ptr());
-        let found = GetProcAddress(library, c"DwmGetWindowAttribute".as_ptr().cast());
-        (!found.is_null()).then(|| std::mem::transmute::<Handle, FrameOf>(found))
+        Some((window as isize, GetDpiForWindow(window).max(96)))
     }
 }
 
@@ -254,19 +232,6 @@ fn focused_menu() -> Option<String> {
     Some(herdr::text(&menu["pane_id"]).into())
 }
 
-/// Thousandths of the tab's width its menu takes; 0 without one.
-fn menu_share() -> u32 {
-    let Some(menu) = focused_menu() else { return 0 };
-    let Ok(layout) = herdr::layout_of(Some(&menu)) else { return 0 };
-    let width = |v: &serde_json::Value| v["width"].as_f64().unwrap_or(0.0);
-    let area = width(&layout["area"]);
-    let pane = herdr::list(&layout["panes"]).iter().find(|p| herdr::text(&p["pane_id"]) == menu);
-    match pane {
-        Some(pane) if area > 0.0 => (width(&pane["rect"]) / area * 1000.0).min(1000.0) as u32,
-        _ => 0,
-    }
-}
-
 /// Where a click asks the menu to open the chat; it holds the pane that should.
 pub fn chat_request() -> std::path::PathBuf {
     data::dir().join("pet-chat")
@@ -276,48 +241,83 @@ fn place_file() -> std::path::PathBuf {
     data::dir().join("pet.json")
 }
 
-/// The left edges the buddy can stand at: the terminal, less the menu column.
-fn span(frame: &Rect, reserved: u32, width: i32) -> (i32, i32) {
-    let menu = (i64::from(frame.right - frame.left) * i64::from(reserved) / 1000) as i32;
-    let left = frame.left + 8;
-    (left, (frame.right - menu - 8 - width).max(left))
-}
-
-/// The drawing, each cell `scale` pixels wide, as premultiplied BGRA rows.
-fn picture(mode: usize, scale: usize, out: &mut [u32]) {
-    let art = sprite(["gollum", "gollum-mean"][mode]);
-    let side = ART * scale;
-    for (y, row) in out.chunks_mut(side).enumerate() {
-        for (x, pixel) in row.iter_mut().enumerate() {
-            let color = art.get(y / scale).and_then(|row| row.get(x / scale)).and_then(Option::as_ref);
-            *pixel = color.map_or(0, |color| {
-                color.split(';').fold(0xff, |all, part| all << 8 | u32::from(part.parse::<u8>().unwrap_or(0)))
-            });
+/// A drawing copied into premultiplied BGRA rows, mirrored to face left.
+fn blit(art: &[u32], width: usize, mirrored: bool, out: &mut [u32]) {
+    for (from, to) in art.chunks(width).zip(out.chunks_mut(width)) {
+        to.copy_from_slice(from);
+        if mirrored {
+            to.reverse();
         }
     }
 }
 
-/// What the buddy is doing. Walking and reacting will be more of these.
+/// Writes every frame of both buddies as PAM images, for looking at the art outside the terminal.
+pub fn frames(dir: &str, height: usize) -> Result<(), String> {
+    let dir = Path::new(dir);
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let width = petart::width_for(height);
+    for (mode, name) in ["smeagol", "gollum"].into_iter().enumerate() {
+        for anim in Anim::ALL {
+            for frame in 0..anim.frames() {
+                let started = Instant::now();
+                let art = petart::render(mode, anim, frame, height);
+                let took = started.elapsed().as_millis();
+                let mut file = format!("P7\nWIDTH {width}\nHEIGHT {height}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n").into_bytes();
+                for pixel in &art {
+                    // PAM wants straight alpha.
+                    let [b, g, r, a] = pixel.to_le_bytes();
+                    let straight = |c: u8| (u32::from(c) * 255 / u32::from(a.max(1))).min(255) as u8;
+                    file.extend([straight(r), straight(g), straight(b), a]);
+                }
+                let name = format!("{name}-{}-{frame}", format!("{anim:?}").to_lowercase());
+                println!("{name} {took} ms");
+                std::fs::write(dir.join(format!("{name}.pam")), file).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What the buddy is doing: on the floor his mind decides, otherwise the mouse or gravity.
 enum Act {
     Rest,
     /// The button is down: where the cursor and the window were, and whether it moved yet.
     Held { cursor: Point, window: Point, dragged: bool },
-    /// Off the floor after a drop or a click: height above it, downward speed, and whether it
-    /// was dropped, which it complains about on landing.
-    Falling { height: f64, speed: f64, dropped: bool },
+    /// Off the floor after a drop or a click: where his bottom edge is, downward speed, where it
+    /// comes down, and whether it was dropped, which it complains about on landing.
+    Falling { y: f64, speed: f64, floor: i32, dropped: bool },
+}
+
+/// The spots on the screen for one picture height, from one reading.
+struct Room {
+    reading: Arc<Reading>,
+    height: usize,
+    ledges: Vec<Ledge>,
 }
 
 struct Pet {
     window: Handle,
     dc: Handle,
     bitmap: Handle,
-    /// Pixels per cell and mode the bitmap was drawn for.
-    drawn: (usize, usize),
+    /// The bitmap's pixels, and the picture height it was made for.
+    bits: *mut u32,
+    height: usize,
+    /// Mode, pose, frame, height and mirroring now on screen.
+    drawn: Option<(usize, Anim, usize, usize, bool)>,
+    /// Frames drawn so far, by mode, pose, frame and height.
+    art: HashMap<(usize, Anim, usize, usize), Vec<u32>>,
+    mind: Mind,
+    walk: bool,
+    /// Seconds since he left the floor, which paces the kicking.
+    airborne: f64,
     mode: usize,
-    /// Where it stands, 0 the far left and 1 the far right.
-    place: f64,
+    /// Where he stands: the left edge of his window and its bottom, in screen pixels.
+    x: f64,
+    floor: i32,
     at: Point,
-    frame: Rect,
+    room: Option<Room>,
+    /// Readings in a row with room for the usual size while he is small.
+    spacious: u32,
     act: Act,
     visible: bool,
     last: Instant,
@@ -331,42 +331,64 @@ impl Pet {
         }
     }
 
-    fn side(&self) -> i32 {
-        (ART * self.drawn.0) as i32
+    fn width(&self) -> i32 {
+        petart::width_for(self.height) as i32
     }
 
-    fn floor(&self) -> i32 {
-        self.frame.bottom - self.side() - 4
-    }
-
-    fn home(&self) -> i32 {
-        let (left, right) = span(&self.frame, RESERVED.load(Ordering::Relaxed), self.side());
-        left + (f64::from(right - left) * self.place).round() as i32
-    }
-
-    fn redraw(&mut self, scale: usize) {
-        if self.drawn == (scale, self.mode) {
+    /// Makes the bitmap for a new picture height.
+    fn resize(&mut self, height: usize) {
+        if self.height == height {
             return;
         }
-        let side = (ART * scale) as i32;
+        let width = petart::width_for(height);
         // A negative height makes the first row the top one.
-        let info = BitmapInfo { size: 40, width: side, height: -side, planes: 1, bits: 32, rest: [0; 6] };
+        let info = BitmapInfo { size: 40, width: width as i32, height: -(height as i32), planes: 1, bits: 32, rest: [0; 6] };
         let mut bits = null_mut();
         unsafe {
             let bitmap = CreateDIBSection(self.dc, &info, 0, &mut bits, null_mut(), 0);
             if bitmap.is_null() {
                 return;
             }
-            picture(self.mode, scale, std::slice::from_raw_parts_mut(bits, (side * side) as usize));
             SelectObject(self.dc, bitmap);
             if !self.bitmap.is_null() {
                 DeleteObject(self.bitmap);
             }
-            self.bitmap = bitmap;
-            self.drawn = (scale, self.mode);
-            let size = Point { x: side, y: side };
+            (self.bitmap, self.bits, self.height, self.drawn) = (bitmap, bits, height, None);
+        }
+    }
+
+    /// Puts the current pose on screen, if it is not there already.
+    fn paint(&mut self) {
+        let (anim, frame) = match self.act {
+            Act::Rest => self.mind.frame(),
+            Act::Held { dragged: false, .. } => self.mind.frame(),
+            Act::Held { .. } | Act::Falling { dropped: true, .. } => (Anim::Held, (self.airborne / 0.12) as usize % Anim::Held.frames()),
+            Act::Falling { .. } => (Anim::Startle, (self.airborne / 0.12) as usize % Anim::Startle.frames()),
+        };
+        let (mode, height, left) = (self.mode, self.height, self.mind.facing_left);
+        let pose = (mode, anim, frame, height, left);
+        if self.drawn == Some(pose) || self.bits.is_null() {
+            return;
+        }
+        let art = self.art.entry((mode, anim, frame, height)).or_insert_with(|| petart::render(mode, anim, frame, height));
+        let width = petart::width_for(height);
+        let size = Point { x: width as i32, y: height as i32 };
+        unsafe {
+            blit(art, width, left, std::slice::from_raw_parts_mut(self.bits, width * height));
             // Source-over with the pixels' own alpha.
             UpdateLayeredWindow(self.window, null_mut(), null(), &size, self.dc, &Point::default(), 0, &[0, 0, 255, 1], 2);
+        }
+        self.drawn = Some(pose);
+    }
+
+    /// How soon the next tick is due.
+    fn period(&self) -> u32 {
+        match self.act {
+            _ if !self.visible => CALM,
+            Act::Falling { .. } => BUSY,
+            Act::Held { .. } => POSING,
+            Act::Rest if self.mind.walking() => WALKING,
+            Act::Rest => POSING,
         }
     }
 
@@ -378,12 +400,16 @@ impl Pet {
         }
     }
 
+    /// Puts the window where he stands.
+    fn follow(&mut self) {
+        self.move_to(self.x.round() as i32, self.floor - self.height as i32);
+    }
+
     fn show(&mut self, visible: bool) {
         if visible == self.visible {
             return;
         }
         self.visible = visible;
-        SHOWN.store(visible, Ordering::Relaxed);
         unsafe {
             // SW_SHOWNOACTIVATE or SW_HIDE; shown, it goes back on top, still without the focus.
             ShowWindow(self.window, if visible { 4 } else { 0 });
@@ -393,22 +419,98 @@ impl Pet {
         }
     }
 
+    /// Takes a new reading of the screen: the usual size if there is room for it, else the small
+    /// one. False when there is room for neither.
+    fn survey(&mut self, reading: Arc<Reading>, dpi: u32) -> bool {
+        if self.room.as_ref().is_some_and(|room| room.reading.number == reading.number) {
+            return !self.room.as_ref().is_some_and(|room| room.ledges.is_empty());
+        }
+        let [usual, small] = SIZES.map(|size| size * dpi as usize / 96);
+        let ledges = |height: usize| reading.screen.ledges(petart::width_for(height) as i32, height as i32);
+        let fits = ledges(usual);
+        // Shrinking is at once; growing back waits, so he does not pulse as text scrolls.
+        self.spacious = if fits.is_empty() { 0 } else { self.spacious + 1 };
+        let (height, ledges) = if !fits.is_empty() && (self.height != small || !self.visible || self.spacious >= 4) {
+            (usual, fits)
+        } else {
+            (small, ledges(small))
+        };
+        let room = !ledges.is_empty();
+        if room {
+            self.resize(height);
+        }
+        self.room = Some(Room { reading, height, ledges });
+        room
+    }
+
+    /// Keeps him on blank cells: stays where he is while that is clear, else moves.
+    fn stand(&mut self) {
+        let Some(room) = &self.room else { return };
+        let (x, width) = (self.x.round() as i32, petart::width_for(room.height) as i32);
+        let Some((ledge, to)) = petfloor::settle(&room.reading.screen, &room.ledges, x, self.floor, width) else { return };
+        // A step is nothing; a move across the screen is a landing.
+        let jumped = (to - x).abs() > width / 4 || (ledge.floor - self.floor).abs() > self.height as i32 / 4;
+        if to != x {
+            self.x = f64::from(to);
+        }
+        self.floor = ledge.floor;
+        if jumped && self.visible {
+            self.mind.start(Doing::Land, 0.5);
+        }
+    }
+
+    /// The ledge under him, as last read.
+    fn ledge(&self) -> Option<Ledge> {
+        let x = self.x.round() as i32;
+        self.room.as_ref()?.ledges.iter().copied().find(|l| l.floor == self.floor && (l.left - 1..=l.right + 1).contains(&x))
+    }
+
+    /// Lives a moment on the floor, walking along it and turning back at either end.
+    fn roam(&mut self, passed: f64) {
+        let Some(ledge) = self.ledge() else { return };
+        // Hemmed in, he squats rather than treading one spot.
+        let room_to_walk = ledge.right - ledge.left >= self.width() / 4;
+        let moved = self.mind.advance(passed, self.mode == 1, self.walk && room_to_walk, voice::random);
+        if moved != 0.0 {
+            let x = self.x + moved * petart::unit(self.height);
+            let (left, right) = (f64::from(ledge.left), f64::from(ledge.right));
+            if !(left..=right).contains(&x) {
+                self.mind.turn();
+            }
+            self.x = x.clamp(left, right);
+        }
+    }
+
     /// Follows the terminal and moves what is in the air.
-    fn tick(&mut self, terminal: Option<(Rect, u32)>) {
-        let passed = self.last.elapsed().as_secs_f64().min(0.05);
+    fn tick(&mut self, terminal: Option<(isize, u32)>) {
+        let passed = self.last.elapsed().as_secs_f64().min(0.2);
         self.last = Instant::now();
-        let Some((frame, dpi)) = terminal else {
+        screen::watch(terminal.map_or(0, |(window, _)| window));
+        let seen = terminal.and_then(|(window, dpi)| {
+            let reading = screen::latest()?;
+            (reading.window == window && reading.at.elapsed() < STALE).then_some((reading, dpi))
+        });
+        // Held, he goes where the hand takes him; otherwise only where nothing is written.
+        let clear = match seen {
+            Some((reading, dpi)) => self.survey(reading, dpi) || matches!(self.act, Act::Held { .. }),
+            None => false,
+        };
+        if !clear {
             if matches!(self.act, Act::Held { .. }) {
                 unsafe { ReleaseCapture() };
             }
             self.act = Act::Rest;
             return self.show(false);
-        };
-        self.frame = frame;
-        self.redraw(((dpi as usize * 5 + 48) / 96).max(2));
+        }
+        self.airborne += passed;
         match self.act {
             Act::Rest => {
-                self.move_to(self.home(), self.floor());
+                self.stand();
+                // Coming back into view he does not leap ahead.
+                if self.visible {
+                    self.roam(passed);
+                }
+                self.follow();
                 if Instant::now() >= self.mutter {
                     self.mutter = next_mutter();
                     self.say(Cue::Idle);
@@ -420,19 +522,28 @@ impl Pet {
                     self.drop_here();
                 }
             }
-            Act::Falling { ref mut height, ref mut speed, dropped } => {
+            Act::Falling { ref mut y, ref mut speed, floor, dropped } => {
+                // A long gap between ticks must not throw him through the floor in one step.
+                let passed = passed.min(0.05);
                 *speed += GRAVITY * passed;
-                *height -= *speed * passed;
-                let height = *height;
-                if height <= 0.0 {
+                *y += *speed * passed;
+                let y = *y;
+                if *speed > 0.0 && y >= f64::from(floor) {
                     self.act = Act::Rest;
+                    self.floor = floor;
                     if dropped {
                         self.say(Cue::Land);
+                        self.mind.start(Doing::Land, 0.7);
+                    } else {
+                        self.mind.start(Doing::Startle, 0.5);
                     }
+                    self.follow();
+                } else {
+                    self.move_to(self.x.round() as i32, y as i32 - self.height as i32);
                 }
-                self.move_to(self.home(), self.floor() - height.max(0.0) as i32);
             }
         }
+        self.paint();
         self.show(true);
     }
 
@@ -456,18 +567,26 @@ impl Pet {
             self.move_to(window.x + dx, window.y + dy);
         }
         if started {
+            self.airborne = 0.0;
             self.say(Cue::Grab);
+            self.paint();
         }
     }
 
-    /// Remembers the column it was let go over and lets it fall.
+    /// Lets him fall from where he was let go to the first clear floor beneath; with none there,
+    /// he turns up at the nearest one.
     fn drop_here(&mut self) {
-        let (left, right) = span(&self.frame, RESERVED.load(Ordering::Relaxed), self.side());
-        if right > left {
-            self.place = (f64::from(self.at.x - left) / f64::from(right - left)).clamp(0.0, 1.0);
-            let _ = data::write_atomic(&place_file(), json!({ "at": self.place }).to_string());
+        let (x, y) = (self.at.x, self.at.y + self.height as i32);
+        self.x = f64::from(x);
+        match self.room.as_ref().and_then(|room| petfloor::beneath(&room.ledges, x, y)) {
+            Some(ledge) => self.act = Act::Falling { y: f64::from(y), speed: 0.0, floor: ledge.floor, dropped: true },
+            None => {
+                (self.floor, self.act) = (y, Act::Rest);
+                self.stand();
+                self.say(Cue::Land);
+                self.mind.start(Doing::Land, 0.7);
+            }
         }
-        self.act = Act::Falling { height: f64::from((self.floor() - self.at.y).max(0)), speed: 0.0, dropped: true };
     }
 
     fn release(&mut self) {
@@ -479,7 +598,19 @@ impl Pet {
             return self.drop_here();
         }
         self.say(Cue::Click);
-        self.act = Act::Falling { height: 0.0, speed: HOP, dropped: false };
+        self.airborne = 0.0;
+        // He hops only where the air above him is blank too.
+        let rise = (HOP * HOP / (2.0 * GRAVITY)).ceil() as i32;
+        let x = self.x.round() as i32;
+        let headroom = self.room.as_ref().is_some_and(|room| {
+            let taller = room.reading.screen.ledges(self.width(), self.height as i32 + rise);
+            taller.iter().any(|l| l.floor == self.floor && (l.left..=l.right).contains(&x))
+        });
+        if headroom {
+            self.act = Act::Falling { y: f64::from(self.floor), speed: HOP, floor: self.floor, dropped: false };
+        } else {
+            self.mind.start(Doing::Startle, 0.5);
+        }
         // Asking Herdr takes a moment; the hop does not wait for it.
         std::thread::spawn(|| {
             if let Some(menu) = focused_menu() {
@@ -497,15 +628,15 @@ unsafe extern "system" fn window_proc(window: Handle, message: u32, wparam: usiz
     unsafe { DefWindowProcW(window, message, wparam, lparam) }
 }
 
-/// Settings the pet follows: whether it should be there at all, and who it is.
-fn wanted() -> Option<usize> {
+/// Settings the pet follows: whether it should be there at all, who it is and whether it roams.
+fn wanted() -> Option<(usize, bool)> {
     let config = data::config();
-    (config.buddy && config.buddy_window).then(|| usize::from(config.buddy_mode == "gollum"))
+    (config.buddy && config.buddy_window).then(|| (usize::from(config.buddy_mode == "gollum"), config.buddy_walk))
 }
 
 pub fn run() -> Result<(), String> {
     let data_dir = data::dir();
-    let Some(mode) = wanted() else { return Err(t!("pet.off").into()) };
+    let Some((mode, walk)) = wanted() else { return Err(t!("pet.off").into()) };
     if !herdr_runs() {
         return Err(t!("pet.noHerdr").into());
     }
@@ -540,33 +671,35 @@ pub fn run() -> Result<(), String> {
     if window.is_null() {
         return Err(format!("pet: CreateWindowExW {}", unsafe { GetLastError() }));
     }
+    // Where he last stood; settled onto blank cells at the first look.
+    let place = data::read_json(&place_file());
+    let saved = |key: &str| place.as_ref().and_then(|v| v[key].as_i64()).and_then(|v| i32::try_from(v).ok());
     let mut pet = Pet {
         window,
         dc: unsafe { CreateCompatibleDC(null_mut()) },
         bitmap: null_mut(),
-        drawn: (0, 0),
+        bits: null_mut(),
+        height: 0,
+        drawn: None,
+        art: HashMap::new(),
+        mind: Mind::new(),
+        walk,
+        airborne: 0.0,
         mode,
-        place: data::read_json(&place_file()).and_then(|v| v["at"].as_f64()).map_or(1.0, |at| at.clamp(0.0, 1.0)),
+        // With nothing saved: as far right and low as the screen goes.
+        x: f64::from(saved("x").unwrap_or(i32::MAX / 4)),
+        floor: saved("floor").unwrap_or(i32::MAX / 4),
         at: Point::default(),
-        frame: Rect::default(),
+        room: None,
+        spacious: 0,
         act: Act::Rest,
         visible: false,
         last: Instant::now(),
         mutter: next_mutter(),
     };
     voice::prepare();
-    std::thread::spawn(|| {
-        loop {
-            if SHOWN.load(Ordering::Relaxed) {
-                RESERVED.store(menu_share(), Ordering::Relaxed);
-                std::thread::sleep(Duration::from_secs(2));
-            } else {
-                std::thread::sleep(Duration::from_millis(200));
-            }
-        }
-    });
+    screen::start();
     let host = format!("{}: ", std::env::var("COMPUTERNAME").unwrap_or_default()).to_lowercase();
-    let frame_of = frame_query();
     let (mut settings, mut server) = (Instant::now(), Instant::now());
     let mut period = CALM;
     unsafe { SetTimer(window, 1, period, null_mut()) };
@@ -580,8 +713,8 @@ pub fn run() -> Result<(), String> {
             WM_TIMER => {
                 if settings.elapsed() >= Duration::from_secs(1) {
                     settings = Instant::now();
-                    let Some(mode) = wanted() else { break };
-                    pet.mode = mode;
+                    let Some((mode, walk)) = wanted() else { break };
+                    (pet.mode, pet.walk) = (mode, walk);
                 }
                 if server.elapsed() >= Duration::from_secs(10) {
                     server = Instant::now();
@@ -589,18 +722,21 @@ pub fn run() -> Result<(), String> {
                         break;
                     }
                 }
-                pet.tick(terminal(&host, frame_of));
+                pet.tick(terminal(&host));
             }
             _ => unsafe {
                 DispatchMessageW(&msg);
             },
         }
-        let next = if matches!(pet.act, Act::Falling { .. }) { BUSY } else { CALM };
+        let next = pet.period();
         if next != period {
             period = next;
-            pet.last = Instant::now();
             unsafe { SetTimer(window, 1, period, null_mut()) };
         }
+    }
+    // Where he wandered to is where he starts next time.
+    if pet.room.is_some() {
+        let _ = data::write_atomic(&place_file(), json!({ "x": pet.x.round() as i64, "floor": pet.floor }).to_string());
     }
     unsafe { DestroyWindow(window) };
     Ok(())
@@ -611,21 +747,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stands_in_the_terminal_and_clear_of_the_menu() {
-        let frame = Rect { left: 100, top: 0, right: 1100, bottom: 700 };
-        assert_eq!(span(&frame, 0, 84), (108, 1008));
-        assert_eq!(span(&frame, 100, 84), (108, 908));
-        // A menu wider than what is left pins it to the left edge.
-        assert_eq!(span(&frame, 990, 84), (108, 108));
-    }
-
-    #[test]
-    fn the_picture_is_opaque_where_drawn_and_clear_elsewhere() {
-        for mode in 0..2 {
-            let mut pixels = vec![1; ART * ART * 4];
-            picture(mode, 2, &mut pixels);
-            assert!(pixels.iter().all(|p| *p == 0 || p >> 24 == 0xff), "{mode}");
-            assert!(pixels.contains(&0) && pixels.iter().any(|p| *p != 0), "{mode}");
-        }
+    fn the_picture_is_mirrored_only_when_facing_left() {
+        let art = [1, 2, 3, 4, 5, 6];
+        let mut out = [0; 6];
+        blit(&art, 3, false, &mut out);
+        assert_eq!(out, art);
+        blit(&art, 3, true, &mut out);
+        assert_eq!(out, [3, 2, 1, 6, 5, 4]);
     }
 }

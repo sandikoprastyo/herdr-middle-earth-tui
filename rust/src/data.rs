@@ -165,6 +165,10 @@ pub struct Config {
     /// The buddy stands in its own window over the terminal instead of the menu column.
     pub buddy_window: bool,
     pub buddy_sound: bool,
+    /// The buddy in its own window crawls about rather than staying put.
+    pub buddy_walk: bool,
+    /// The menu keeps blank rows at its foot, where the buddy covers nothing.
+    pub buddy_den: bool,
     /// "omp" or "claude": the CLI that answers as Gandalf.
     pub brain: String,
     /// What characters are started with; empty means the agent's own default.
@@ -190,6 +194,8 @@ fn merged(file: &std::path::Path) -> Map<String, Value> {
     all.insert("buddyMode".into(), json!("smeagol"));
     all.insert("buddyWindow".into(), json!(true));
     all.insert("buddySound".into(), json!(true));
+    all.insert("buddyWalk".into(), json!(true));
+    all.insert("buddyDen".into(), json!(true));
     if let Some(Value::Object(saved)) = read_json(file) {
         all.extend(saved);
     }
@@ -220,6 +226,8 @@ pub fn config() -> Config {
         buddy_mode: text("buddyMode"),
         buddy_window: on("buddyWindow"),
         buddy_sound: on("buddySound"),
+        buddy_walk: on("buddyWalk"),
+        buddy_den: on("buddyDen"),
         brain: text("brain"),
         light_model: text("lightModel"),
         light_effort: text("lightEffort"),

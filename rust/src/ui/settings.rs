@@ -343,6 +343,12 @@ impl Ui {
             out.extend(wrapped(if window { t!("set.buddyWindow") } else { t!("set.buddyMenu") }, width, "1"));
             out.push(button(if window { t!("set.toMenu") } else { t!("set.toWindow") }, DIM, move |ui| ui.save_setting(json!({ "buddyWindow": !window }))));
             out.push(button(if sound { t!("set.soundOff") } else { t!("set.soundOn") }, DIM, move |ui| ui.save_setting(json!({ "buddySound": !sound }))));
+            if window {
+                let walk = now.buddy_walk;
+                out.push(button(if walk { t!("set.walkOff") } else { t!("set.walkOn") }, DIM, move |ui| ui.save_setting(json!({ "buddyWalk": !walk }))));
+                let den = now.buddy_den;
+                out.push(button(if den { t!("set.denOff") } else { t!("set.denOn") }, DIM, move |ui| ui.save_setting(json!({ "buddyDen": !den }))));
+            }
             out.push(button(t!("buddy.chat"), ACCENT, Ui::toggle_chat));
             let mode = if now.buddy_mode == "gollum" { "gollum" } else { "smeagol" };
             options(&mut out, &[("smeagol", "Sméagol"), ("gollum", "Gollum")], mode, |ui, value| ui.save_setting(json!({ "buddyMode": value })));
