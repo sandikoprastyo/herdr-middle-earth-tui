@@ -12,7 +12,7 @@ const RATE: u32 = 22050;
 /// The loudest sample of every sound, about 5 dB under full scale.
 const PEAK: f64 = 18000.0;
 /// Changes with the lines or their treatment, so old files are not played again.
-const FOLDER: &str = "voice-2";
+const FOLDER: &str = "voice-3";
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Cue {
@@ -39,22 +39,22 @@ const fn line(mode: usize, cue: Cue, words: &'static str, hiss: (f64, f64), gulp
 
 /// 0 is Sméagol, 1 is Gollum.
 const LINES: [Line; 16] = [
-    line(0, Cue::Click, "Yes, master?", (0.0, 0.25), 0),
-    line(0, Cue::Click, "Nice master! Smeagol listens.", (0.0, 0.0), 0),
-    line(0, Cue::Grab, "Oh! Careful, careful!", (0.0, 0.0), 0),
-    line(0, Cue::Grab, "Where are we going, master?", (0.0, 0.0), 0),
-    line(0, Cue::Land, "Safe. Smeagol is safe.", (0.3, 0.0), 0),
-    line(0, Cue::Land, "Thank you, nice master.", (0.0, 0.0), 0),
-    line(0, Cue::Idle, "My nice little bugs. Yes.", (0.0, 0.45), 0),
-    line(0, Cue::Idle, "Smeagol waits. Smeagol is good.", (0.35, 0.0), 0),
-    line(1, Cue::Click, "Gollum! Gollum!", (0.0, 0.3), 1),
-    line(1, Cue::Click, "What does it wants?", (0.35, 0.0), 0),
-    line(1, Cue::Grab, "Let go of us!", (0.3, 0.0), 0),
-    line(1, Cue::Grab, "Nasty hands! No!", (0.0, 0.3), 0),
-    line(1, Cue::Land, "Gollum! It hurts us.", (0.0, 0.0), 1),
-    line(1, Cue::Land, "Tricksy. Very tricksy.", (0.0, 0.4), 0),
+    line(0, Cue::Click, "Yes, lord?", (0.0, 0.25), 0),
+    line(0, Cue::Click, "Nice lord! We listens.", (0.0, 0.0), 0),
+    line(0, Cue::Grab, "Oh! Careful, that's production!", (0.0, 0.0), 0),
+    line(0, Cue::Grab, "Are we deploying, lord?", (0.0, 0.0), 0),
+    line(0, Cue::Land, "Saved. We remembered to save.", (0.3, 0.0), 0),
+    line(0, Cue::Land, "Thank you for the approve, nice lord.", (0.0, 0.0), 0),
+    line(0, Cue::Idle, "My nice little features. Not bugs.", (0.0, 0.45), 0),
+    line(0, Cue::Idle, "We waits for the build. We is good.", (0.35, 0.0), 0),
+    line(1, Cue::Click, "Commit! Commit!", (0.0, 0.3), 1),
+    line(1, Cue::Click, "Another ticket, is it?", (0.35, 0.0), 0),
+    line(1, Cue::Grab, "Let go of our branch!", (0.3, 0.0), 0),
+    line(1, Cue::Grab, "Nasty force push! No!", (0.0, 0.3), 0),
+    line(1, Cue::Land, "Rollback! It hurts us.", (0.0, 0.0), 1),
+    line(1, Cue::Land, "Flaky. Very flaky tests.", (0.0, 0.4), 0),
     line(1, Cue::Idle, "My pull request... yesss.", (0.0, 0.0), 2),
-    line(1, Cue::Idle, "We hates broken builds.", (0.45, 0.35), 0),
+    line(1, Cue::Idle, "We hates Friday deploys.", (0.45, 0.35), 0),
 ];
 
 fn file(dir: &Path, index: usize) -> PathBuf {
