@@ -2,7 +2,7 @@
 
 What changed in each version of `hme-tui`, for the people who use it. Downloads are on the [Releases](https://github.com/sandikoprastyo/herdr-middle-earth-tui/releases) page.
 
-## Unreleased
+## 1.7.1 - 2027-01-01
 
 ### Fixed
 
