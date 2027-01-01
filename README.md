@@ -296,7 +296,7 @@ The doctor exits with code 1 only when something needs fixing.
 
 ### What the installer changes
 
-The installer copies the program to `%APPDATA%\herdr\middle-earth\app`, adds the theme to Herdr's `config.toml`, installs the icon font for your user only, adds that font as a fallback in Windows Terminal, and links the menu into Herdr. It also adds `/gandalf` and `/task` to `~\.claude\commands` and `~\.omp\agent\commands`, `/fellowship` to `~\.omp\agent\extensions`, and `/gandalf` for `opencode` and `agy` to `~\.config\opencode\commands` and `~\.gemini\antigravity-cli\skills`. Restart Windows Terminal and any running agent afterwards.
+The installer copies the program to `%APPDATA%\herdr\middle-earth\app`, adds the theme to Herdr's `config.toml`, installs the icon font for your user only, adds that font as a fallback in Windows Terminal, and links the menu into Herdr. It also adds `/gandalf` and `/task` to `~\.claude\commands` and `~\.omp\agent\commands`, `/fellowship` (which also gives an `omp` coordinator its name back) to `~\.omp\agent\extensions`, and `/gandalf` for `opencode` and `agy` to `~\.config\opencode\commands` and `~\.gemini\antigravity-cli\skills`. Restart Windows Terminal and any running agent afterwards.
 
 It is safe to run again, and that is also how you update (see [Updating](#updating)). Your notes, settings and tokens are never overwritten. In `config.toml` the `theme` and `ui` tables are replaced; your keys, terminal and other settings stay. A file of yours is copied to `*.bak-*` before it changes.
 

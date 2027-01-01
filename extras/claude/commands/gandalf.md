@@ -22,6 +22,8 @@ Only one agent may be Gandalf: the live agent named `gandalf`. Run `herdr agent 
 - Another agent is named `gandalf`: do not take the role, send nothing to any worker, tell the user which pane it is in and that `/gandalf takeover` moves the role here, and stop.
 - Takeover, only when the request starts with `takeover` or the user says to take over ("ambil alih"): `herdr agent rename <its pane_id> --clear`, then `herdr agent rename $HERDR_PANE_ID gandalf`. Do not close or prompt the old Gandalf, and do not hand it work. The rest of the request, if any, is the task.
 
+Whenever you rename your own pane to `gandalf`, also delete the file `%APPDATA%\herdr\middle-earth\coordinator` if it exists: it names the omp session that held the role before you.
+
 Herdr drops the name when the agent exits, and a resumed session does not get it back. So do this step again before every later dispatch, without the takeover unless the user asks again: if another agent holds the name by then, you are no longer the coordinator.
 
 ## 1. Understand

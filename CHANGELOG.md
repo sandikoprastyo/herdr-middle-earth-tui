@@ -2,6 +2,12 @@
 
 What changed in each version of `hme-tui`, for the people who use it. Downloads are on the [Releases](https://github.com/sandikoprastyo/herdr-middle-earth-tui/releases) page.
 
+## Unreleased
+
+### Fixed
+
+- An `omp` coordinator gets its name `gandalf` back by itself after `!cd`, `/resume` or a Herdr restart, once that session is open again. It never takes the name from another agent.
+
 ## 1.7.0 - 2027-01-01
 
 ### Added
